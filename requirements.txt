@@ -1,0 +1,8 @@
+duckdb
+fastapi
+uvicorn
+openai
+python-dotenv
+pandas
+pytest
+httpx

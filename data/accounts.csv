@@ -1,0 +1,5 @@
+account_id,owner,account_type,currency
+ACC-1,Mei Lin,taxable brokerage,USD
+ACC-2,Mei Lin,retirement,USD
+ACC-3,Tomas Novak,brokerage,EUR
+ACC-4,Tomas Novak,ISA,GBP

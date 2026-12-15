@@ -1,0 +1,11 @@
+security_id,name,asset_class,currency
+US1,Everfield Energy,equity,USD
+US2,Dunmore Health,equity,USD
+US3,Foxglove Software,equity,USD
+US4,Brightwater Foods,equity,USD
+USBF,Northline Core Bond Fund,bond,USD
+EU1,Gartenhaus AG,equity,EUR
+EU2,Isola Mobilita SpA,equity,EUR
+EUBF,Aurelia Euro Bond Fund,bond,EUR
+GB1,Marlow Engineering plc,equity,GBP
+GB2,Lockwood Retail plc,equity,GBP
