@@ -411,7 +411,7 @@ def test_prompt_names_every_account_and_security(con):
   - `evals/questions.json`: list of `{id, group, question, type}` with `type` in `number`, `map`, `label`, `refuse`.
   - `python -m evals.expected` writes `evals/expected.json` as `{id: value}`: a float, a `{label: float}` dict, a string, or `null` for `refuse`.
   - `run.score(kind: str, expected, result: dict) -> bool`
-  - `run.run_one(question: dict, expected, config: str) -> dict` **(review 2)**: one record `{id, config, correct, answer, refused, error, latency_ms, tokens_in, tokens_out, cost_usd}`. If `ask` raises, it returns a record with `correct` false and `error` starting `"provider: "`; it never raises.
+  - `run.run_one(question: dict, expected, config: str) -> dict` **(review 2)**: one record `{id, config, correct, answer, refused, error, latency_ms, tokens_in, tokens_out, cost_usd}`. If `ask` raises, it returns a record with `correct` false and `error` starting `"provider: "`; it never raises. `evals/run.py` imports `from agent.agent import ask` so tests can replace `evals.run.ask`.
   - `python -m evals.run [--configs a,b] [--limit N]` writes `results.json` and `RESULTS.md`.
 
 **The 28 questions** (ids and text are fixed; `expected.py` computes the values):
@@ -500,7 +500,7 @@ def test_prompt_examples_do_not_leak_eval_questions():   # (review)
 - [ ] **Step 5: Implement** `evals/run.py`. Questions run one at a time per config with a pause between them (`EVAL_PAUSE_SECONDS`, default 4). Latency is the `latency_ms` from `ask`, so pauses are not counted. A config with no key is skipped with a printed note.
 - [ ] **Step 6: Run** `pytest -q`, then `make eval`. Expected: tests pass; `RESULTS.md` has one column per available config. If a free quota runs out, rerun that config later with `--configs`; if it cannot finish, tell the user (fallback: ask Atrean for a key).
 - [ ] **Step 7: Read the failures.** For each ✗, decide: agent wrong, expected wrong, or question ambiguous. Fix real bugs in views or prompt, rerun, and note what changed for README analysis 3. Do not edit an expected value to make a model pass.
-- [ ] **Step 8: Commit** `git add -A && git commit -m "Evals: 25 questions, independent expected answers, model comparison"`.
+- [ ] **Step 8: Commit** `git add -A && git commit -m "Evals: 28 questions, independent expected answers, model comparison"`.
 
 ### Task 5: API and web page
 
@@ -517,7 +517,7 @@ def test_prompt_examples_do_not_leak_eval_questions():   # (review)
   - The database is built once per process by the first `db.connect()`; `api.py` triggers it at startup so the first question is not slow.
 
 **Rules (review):**
-- `api.py` imports `from agent.agent import ask` and calls `ask(question, config)`, so tests can replace `api.ask`.
+- `api.py` imports `from agent.agent import ask` and `from agent.llm import available`, and calls them by those names, so tests can replace `api.ask` and `api.available`.
 - The question is stripped of surrounding whitespace before the length check (pydantic `StringConstraints(strip_whitespace=True, min_length=1, max_length=500)`).
 - A `config` that is given but not in `llm.available()` → 400. A missing `config` is passed to `ask` as `None`. If no key is configured at all, the provider call fails and the reply is 502 with a message naming the missing key.
 - **(review 2)** Page behavior: the Ask button is disabled while a request is in flight, and a reply to an older question is ignored. If `/configs` is empty the page says no API key is configured and points to the README. If the API cannot be reached the page says so. NULL cells show as `—`. When `truncated` is true the table is headed "first 200 rows". Model text is rendered as text only (no `dangerouslySetInnerHTML`). The answer region is `aria-live="polite"`.
