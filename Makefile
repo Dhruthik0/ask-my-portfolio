@@ -13,3 +13,7 @@ test:
 eval:
 	$(PY) -m evals.expected
 	$(PY) -m evals.run
+
+# API on :8000 and the page on :5173; Ctrl-C stops both.
+dev:
+	trap 'kill 0' EXIT; $(PY) -m uvicorn api:app --port 8000 & npm --prefix web run dev
