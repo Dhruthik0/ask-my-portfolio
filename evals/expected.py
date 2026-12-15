@@ -91,7 +91,8 @@ def modified_dietz(start, end, accts, in_usd=True):
 
 
 def sales():
-    """Every sale with its average-cost gain, in local currency, in USD at the sale date, and on a USD cost basis."""
+    """Every sale with its average-cost gain: in local currency; in USD on a USD cost basis (proceeds at the sale-date
+    rate, cost at each buy's own rate), which is the answer; and as the local gain x the sale-date rate, for comparison."""
     pos, out = {}, []
     for r in tx[tx.type.isin(["BUY", "SELL"])].itertuples():
         units, cost, cost_usd = pos.get((r.account_id, r.security_id), (0.0, 0.0, 0.0))
@@ -102,21 +103,21 @@ def sales():
         gain = r.amount - r.units * avg
         out.append({"txn_id": r.txn_id, "date": r.date.date().isoformat(), "account_id": r.account_id,
                     "security_id": r.security_id, "units": r.units, "proceeds": r.amount, "avg_cost": avg,
-                    "gain": gain, "fx": rate(r.currency, r.date), "gain_usd": gain * rate(r.currency, r.date),
-                    "gain_usd_cost_basis": usd(r) - r.units * avg_usd})
+                    "gain": gain, "fx": rate(r.currency, r.date), "proceeds_usd": usd(r), "avg_cost_usd": avg_usd,
+                    "gain_usd": usd(r) - r.units * avg_usd, "gain_usd_at_sale_fx": gain * rate(r.currency, r.date)})
         pos[(r.account_id, r.security_id)] = (units - r.units, cost - r.units * avg, cost_usd - r.units * avg_usd)
     return pd.DataFrame(out)
 
 
 def remaining_cost(d):
-    """Average cost of what is still held on d, per (account, security), in local currency."""
+    """Average cost of what is still held on d, per (account, security): in local currency and in USD at each buy's rate."""
     pos = {}
     for r in tx[tx.type.isin(["BUY", "SELL"]) & (tx.date <= d)].itertuples():
-        units, cost = pos.get((r.account_id, r.security_id), (0.0, 0.0))
+        units, cost, cost_usd = pos.get((r.account_id, r.security_id), (0.0, 0.0, 0.0))
         if r.type == "BUY":
-            pos[(r.account_id, r.security_id)] = (units + r.units, cost + r.amount)
+            pos[(r.account_id, r.security_id)] = (units + r.units, cost + r.amount, cost_usd + usd(r))
         else:
-            pos[(r.account_id, r.security_id)] = (units - r.units, cost - r.units * cost / units)
+            pos[(r.account_id, r.security_id)] = (units - r.units, cost - r.units * cost / units, cost_usd - r.units * cost_usd / units)
     return pos
 
 
@@ -152,10 +153,10 @@ def compute():
     s = sales()
     fees = flows_usd("FEE")
     unreal = 0.0
-    for (a, sec), (units, cost) in remaining_cost(D("2026-11-30")).items():
+    for (a, sec), (units, cost, cost_usd) in remaining_cost(D("2026-11-30")).items():
         if a == "ACC-1" and units > 0:
             ccy = securities.loc[sec].currency
-            unreal += (units * PX.loc[:D("2026-11-30"), sec].iloc[-1] - cost) * rate(ccy, D("2026-11-30"))
+            unreal += units * PX.loc[:D("2026-11-30"), sec].iloc[-1] * rate(ccy, D("2026-11-30")) - cost_usd
     yields = dividend_yield("2026-01-01", "2026-11-30")
     eq = sum(x["equity"] for x in v0630.values())
     return {
@@ -191,8 +192,8 @@ def report(expected, extra):
     for a in ALL:
         print(f"  {a}: USD {extra['q3'][a]:.4f}%   local {modified_dietz('2026-07-01', '2026-09-30', [a], in_usd=False):.4f}%")
     s = extra["sales"]
-    print(f"Realized gain 2026: {s.gain_usd.sum():,.2f} USD (local gain x sale-date FX); "
-          f"{s.gain_usd_cost_basis.sum():,.2f} USD on a USD cost basis (cost at buy-date FX)")
+    print(f"Realized gain 2026: {s.gain_usd.sum():,.2f} USD on a USD cost basis (the answer: cost at buy-date FX); "
+          f"{s.gain_usd_at_sale_fx.sum():,.2f} USD as the local gain x sale-date FX")
     v = extra["v0930"]
     sec = sum(x["equity"] + x["bond"] for x in v.values())
     print(f"2026-09-30 value: {expected['r1']:,.2f} USD with cash; {sec:,.2f} USD securities only")
@@ -201,11 +202,12 @@ def report(expected, extra):
     print(f"2026-06-30 equity share: {expected['r5']:.4f}% of all assets; "
           f"{eq / sum(x['equity'] + x['bond'] for x in v6.values()) * 100:.4f}% of securities only")
     print(f"CHF fee left out of USD totals: {chf[['txn_id', 'date', 'account_id', 'amount', 'currency']].to_dict('records')}")
-    print("\nHand check, realized gain on all 2026 sales (average cost):")
+    print("\nHand check, realized gain on all 2026 sales (average cost, USD cost basis):")
     for r in s.itertuples():
-        print(f"  {r.txn_id} {r.account_id} {r.security_id}: {r.proceeds:,.2f} - {r.units:g} x {r.avg_cost:.6f} "
-              f"= {r.gain:,.2f} local x {r.fx:.4f} = {r.gain_usd:,.2f} USD")
-    print(f"  total = {s.gain_usd.sum():,.2f} USD")
+        print(f"  {r.txn_id} {r.account_id} {r.security_id}: {r.proceeds:,.2f} x {r.fx:.4f} = {r.proceeds_usd:,.2f} USD, "
+              f"minus {r.units:g} x {r.avg_cost_usd:.6f} USD average cost = {r.gain_usd:,.2f} USD "
+              f"(local gain {r.gain:,.2f} x {r.fx:.4f} = {r.gain_usd_at_sale_fx:,.2f})")
+    print(f"  total = {s.gain_usd.sum():,.2f} USD ({s.gain_usd_at_sale_fx.sum():,.2f} at sale-date FX)")
 
 
 if __name__ == "__main__":

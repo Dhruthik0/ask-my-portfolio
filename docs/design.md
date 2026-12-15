@@ -222,7 +222,7 @@ Each of these is a call made in this design and is reported in the README.
 | Periods starting 2026-01-01 | Same rule, with a start value of 0: every account opens with its first deposit (2026-01-07 to 2026-01-12), so it was empty before. Year to date runs from 2025-12-31 to 2026-11-30, D = 334. Periods starting before 2026-01-01 are refused. |
 | Cost of units sold | Average cost, as the brief states. Not FIFO. |
 | Return currency | USD. Flows convert at the flow-date rate. The eval script also computes local-currency returns so the README can say whether the ranking changes. |
-| Realized gain in USD | Gain in the security's currency × FX on the sale date. The eval script also computes the USD-cost-basis version to show the difference. |
+| Realized and unrealized gain in USD | USD cost basis: proceeds (or today's value) at that day's rate, minus the average cost in USD with each buy at its own date's rate, so a USD gain includes the currency move since purchase. The local gain × the sale-date rate stays available as `gain_usd_at_sale_fx` (13,737.81 for all 2026 sales, against 13,022.04). Chosen with the user after the code review. |
 | Dividend yield | Dividends received in the period ÷ average daily market value of the holding over the days it was held in the period, both in USD, pooled over the accounts in scope. Not annualized. A per-unit yield is not used because per-unit dividends differ by account (see below). |
 | "2026" | Year to date through 2026-11-30. The answer says so. |
 | "My portfolio" | No login, so all four accounts unless an owner or account is named. |

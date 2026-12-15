@@ -1,4 +1,4 @@
--- Cleaned views and finance macros. The agent's SQL reads these, never the raw tables.
+-- Cleaned tables, views and finance macros. The agent's SQL reads these; the raw tables are dropped after this runs.
 -- A macro called with a date d answers "as of the close of day d".
 -- Point-in-time macros return no rows for a date outside the data, so a missing value is never a number.
 
@@ -9,12 +9,12 @@ CREATE MACRO data_last() AS (SELECT last_date FROM coverage);
 CREATE MACRO in_coverage(d) AS CAST(d AS DATE) BETWEEN data_first() AND data_last();
 
 -- GB1 is quoted in pence (close ~1354 while trade T0046 paid 13.54 per unit); the rest are in main units.
-CREATE VIEW prices_clean AS
+CREATE TABLE prices_clean AS
 SELECT security_id, date, CASE WHEN security_id = 'GB1' THEN close / 100 ELSE close END AS close
 FROM raw_prices;
 
 -- Amounts in USD at the transaction-date rate. T0127 is in CHF, which has no rate: not convertible.
-CREATE VIEW txn_clean AS
+CREATE TABLE txn_clean AS
 SELECT t.*, f.rate_to_usd IS NOT NULL AS convertible, t.amount * f.rate_to_usd AS amount_usd
 FROM raw_transactions t
 ASOF LEFT JOIN fx_rates f ON t.currency = f.currency AND t.date >= f.date;
@@ -28,19 +28,21 @@ CREATE MACRO price_on(d) AS TABLE
 SELECT security_id, max_by(close, date) AS price FROM prices_clean
 WHERE date <= CAST(d AS DATE) AND in_coverage(d) GROUP BY security_id;
 
--- Positions held on d. value, cost and unrealized_gain are in the security's currency.
+-- Positions held on d. value, cost and unrealized_gain are in the security's currency; value_usd uses the rate
+-- of d, cost_usd each buy's own rate (USD cost basis), and unrealized_gain_usd = value_usd - cost_usd.
 CREATE MACRO holdings(d) AS TABLE
 WITH last_lot AS (
     SELECT account_id, security_id,
            max_by(units_after, (date, txn_id)) AS units,
-           max_by(cost_after, (date, txn_id)) AS cost
+           max_by(cost_after, (date, txn_id)) AS cost,
+           max_by(cost_usd_after, (date, txn_id)) AS cost_usd
     FROM lots WHERE date <= CAST(d AS DATE) GROUP BY account_id, security_id
 )
-SELECT l.account_id, a.owner, l.security_id, s.asset_class, s.currency, l.units, l.cost, p.price,
+SELECT l.account_id, a.owner, l.security_id, s.asset_class, s.currency, l.units, l.cost, l.cost_usd, p.price,
        l.units * p.price AS value,
        l.units * p.price * f.rate AS value_usd,
        l.units * p.price - l.cost AS unrealized_gain,
-       (l.units * p.price - l.cost) * f.rate AS unrealized_gain_usd
+       l.units * p.price * f.rate - l.cost_usd AS unrealized_gain_usd
 FROM last_lot l
 JOIN accounts a USING (account_id)
 JOIN securities s USING (security_id)
@@ -78,11 +80,15 @@ FROM cash(d) c
 LEFT JOIN (SELECT account_id, sum(value_usd) AS securities_usd FROM holdings(d) GROUP BY account_id) h
 USING (account_id);
 
--- One row per sale. Cost uses average cost (see db.average_cost_lots); gain_usd converts at the sale-date rate.
+-- One row per sale, at average cost (see db.average_cost_lots); gain is in the security's currency.
+-- gain_usd = proceeds_usd - cost_usd: proceeds at the sale-date rate, cost at each buy's own rate (USD cost basis).
+-- gain_usd_at_sale_fx = gain x the sale-date rate: the same sale without the currency move on the cost.
 CREATE VIEW realized_gains AS
 SELECT l.txn_id, l.date, l.account_id, a.owner, l.security_id, l.units,
        l.amount AS proceeds, l.avg_cost, l.units * l.avg_cost AS cost,
-       l.realized_gain AS gain, l.currency, l.realized_gain * f.rate_to_usd AS gain_usd
+       l.realized_gain AS gain, l.currency,
+       l.amount * f.rate_to_usd AS proceeds_usd, l.units * l.avg_cost_usd AS cost_usd,
+       l.realized_gain_usd AS gain_usd, l.realized_gain * f.rate_to_usd AS gain_usd_at_sale_fx
 FROM lots l
 JOIN accounts a USING (account_id)
 ASOF JOIN fx_rates f ON l.currency = f.currency AND l.date >= f.date

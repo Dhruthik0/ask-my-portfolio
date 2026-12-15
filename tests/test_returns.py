@@ -9,7 +9,6 @@ def test_realized_gains(con):
     got = dict(q(con, "SELECT txn_id, gain FROM realized_gains"))
     assert got == {"T0084": A(-173.80), "T0092": A(-836.49), "T0094": A(4368.72), "T0103": A(909.84),
                    "T0116": A(254.80), "T0126": A(6697.42), "T0128": A(1563.22)}
-    assert q(con, "SELECT sum(gain_usd) FROM realized_gains")[0][0] == pytest.approx(13737.81, abs=0.02)
 
 
 def test_dietz_q3(con):
@@ -59,3 +58,13 @@ def test_dividend_yield_2026(con):
 
 def test_period_before_any_deposit_has_null_return(con):
     assert q(con, "SELECT return_pct FROM modified_dietz(DATE '2026-01-01', DATE '2026-01-05') WHERE scope = 'ALL'") == [(None,)]
+
+
+def test_usd_gains_use_cost_at_the_buy_date_rate(con):  # (review) USD cost basis; the old reading stays as a column
+    usd, at_sale_fx = q(con, "SELECT sum(gain_usd), sum(gain_usd_at_sale_fx) FROM realized_gains")[0]
+    assert usd == A(13022.04) and at_sale_fx == A(13737.81)
+    assert q(con, "SELECT count(*) FROM realized_gains WHERE abs(gain_usd - (proceeds_usd - cost_usd)) > 0.005") == [(0,)]
+    got = dict(q(con, "SELECT account_id, sum(unrealized_gain_usd) FROM holdings(DATE '2026-11-30') GROUP BY 1"))
+    assert got["ACC-1"] == A(-564.94) and got["ACC-4"] == A(-9257.39)
+    assert q(con, "SELECT count(*) FROM holdings(DATE '2026-11-30') "
+                  "WHERE abs(unrealized_gain_usd - (value_usd - cost_usd)) > 0.005") == [(0,)]

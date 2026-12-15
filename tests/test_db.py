@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import datetime
 
 import pytest
@@ -65,15 +70,15 @@ def test_valuation_outside_coverage_has_no_rows(con, d):
 
 def test_selling_more_than_held_fails_loudly():
     with pytest.raises(ValueError, match="T2"):
-        average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 1000.0, "USD"),
-                           ("T2", "2026-01-02", "A", "S", "SELL", 11, 1200.0, "USD")])
+        average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 1000.0, "USD", 1.0),
+                           ("T2", "2026-01-02", "A", "S", "SELL", 11, 1200.0, "USD", 1.0)])
 
 
 def test_average_cost_with_a_buy_after_a_sell():  # a path the real data never takes
-    rows = average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 1000.0, "USD"),
-                              ("T2", "2026-01-02", "A", "S", "BUY", 10, 2000.0, "USD"),
-                              ("T3", "2026-01-03", "A", "S", "SELL", 5, 900.0, "USD"),
-                              ("T4", "2026-01-04", "A", "S", "BUY", 5, 1500.0, "USD")])
+    rows = average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 1000.0, "USD", 1.0),
+                              ("T2", "2026-01-02", "A", "S", "BUY", 10, 2000.0, "USD", 1.0),
+                              ("T3", "2026-01-03", "A", "S", "SELL", 5, 900.0, "USD", 1.0),
+                              ("T4", "2026-01-04", "A", "S", "BUY", 5, 1500.0, "USD", 1.0)])
     assert rows[2][-1] == A(150.0)  # 900 - 5 x 150
     assert rows[3][8:11] == (20, A(3750.0), A(187.5))  # units, cost and average after the later buy
 
@@ -92,3 +97,25 @@ def test_data_assumptions_hold(con):
 def test_no_environment_access(con):
     with pytest.raises(Exception):
         con.execute("SELECT getenv('HOME')")
+
+
+def test_average_cost_in_usd_uses_each_buy_date_rate():  # (review) USD cost basis
+    rows = average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 100.0, "GBP", 1.30),
+                              ("T2", "2026-01-02", "A", "S", "BUY", 10, 120.0, "GBP", 1.20),
+                              ("T3", "2026-01-03", "A", "S", "SELL", 5, 70.0, "GBP", 1.10)])
+    assert rows[2][11] == A(15.0)                         # local gain: 70 - 5 x 11
+    assert rows[2][12:15] == (A(205.5), A(13.7), A(8.5))  # USD cost left, USD average cost, USD gain 77 - 5 x 13.7
+
+
+def test_raw_tables_are_gone(con):  # (review) DuckDB's "did you mean raw_prices" hint led to pence prices
+    names = {n for (n,) in q(con, "SELECT table_name FROM information_schema.tables")}
+    assert not any(n.startswith("raw_") for n in names) and {"prices_clean", "txn_clean"} <= names
+    assert q(con, "SELECT close FROM prices_clean WHERE security_id = 'GB1' AND date = DATE '2026-04-16'") == [(A(13.54),)]
+
+
+def test_temp_database_is_removed_at_exit():  # (review) every process left a folder in /tmp
+    code = ("from agent import db; c = db.connect(); "
+            "print(c.execute('SELECT path FROM duckdb_databases() WHERE NOT internal').fetchone()[0])")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).parent.parent)
+    assert out.stdout.strip() and not os.path.exists(os.path.dirname(out.stdout.strip()))
