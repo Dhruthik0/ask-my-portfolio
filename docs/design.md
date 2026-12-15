@@ -127,10 +127,13 @@ Rules the views follow:
 - The model returns JSON only. `answer_column` names the column holding the headline number.
 - **The answer shown to the user is built by code** from the result rows: the value in
   `answer_column`, formatted, plus the model's one-line explanation of the method.
-- **Model-written text is checked in code.** Dates, years, quarters and ids are allowed. If any other
-  digit is left in the explanation, it is dropped and a fixed line is shown instead.
+- **Model-written text is checked in code.** Dates, years, quarters and ids are allowed. A sentence or
+  clause with any other digit is dropped; if nothing is left, a fixed line is shown instead.
 - Code appends the fixed note "Data covers 2026-01-02 to 2026-11-30" to every answer.
 - Percentages come back as percent with 2 decimals in a column ending `_pct`.
+- Amounts: a column ending `_usd` shows USD. `_eur`, `_gbp` or `_chf` shows that unit only when the SQL reads an FX
+  rate or every row is in that currency, so a local sum misnamed `fees_eur` never shows a CHF fee as euros.
+  Local-currency amounts end `_local` and keep their currency in the row label ("2 GBP: 80.57").
 
 **Refusals, two layers**
 
@@ -251,7 +254,7 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | Value on a date after 2026-11-30 (also 2030, also today's date) | Point-in-time macros return no rows → refusal. Was returning the stale November value. |
 | Value on a date before 2026-01-02 | No rows → refusal. Was returning 0.00. |
 | Weekend or holiday inside the data | Last price and FX rate on or before the date. |
-| Period running past 2026-11-30 ("2026", "Q4") | Measured to 2026-11-30; the rows show the end date used. |
+| Period running past 2026-11-30 ("2026", "Q4") | Measured to 2026-11-30; the rows show the end date used and the answer says so. |
 | Period entirely after the data, or reversed | No rows → refusal. Reversed was returning −11.14%. |
 | Period starting before 2026-01-01 | No rows → refusal. Was returning 15.51%. |
 | Period starting 2026-01-01 | Start value 0; accounts open with their first deposit. |
@@ -265,7 +268,7 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | SQL uses the real clock (`current_date`) | Rejected; the model is told to use 2026-11-30. |
 | Runaway query | 10-second limit, 200-row cap, 512 MB memory limit. |
 | Reply is not clean JSON, has a thinking block, or lacks required keys | Parsed if possible, otherwise retried, at most 3 model calls. |
-| A figure in the model's explanation or refusal reason | Replaced by a fixed sentence. |
+| A figure in the model's explanation or refusal reason | That sentence or clause is dropped; a fixed sentence if nothing is left. |
 | Dates, decimals and NaN in result rows | Converted to JSON-safe values before display. |
 | Provider down, rate-limited or out of quota | Web: a 502 with a clear message. Evals: recorded as a provider error and the run continues. |
 | No API key configured | Tests still pass (no network). The page says no key is configured. |
