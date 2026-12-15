@@ -116,6 +116,7 @@ OBJECTS (only these exist; there are no other tables)
 RULES
 - Pass dates as DATE 'YYYY-MM-DD'. Quarters: Q1 = Jan 1 to Mar 31, Q2 = Apr 1 to Jun 30, Q3 = Jul 1 to Sep 30, Q4 = Oct 1 to Dec 31.
 - "Today", "now" and "latest" mean {LAST_DATE}. "Last quarter" means Q3 2026. "2026" or "this year" means 2026-01-01 to {LAST_DATE}.
+- Weekend and holiday dates inside the data are valid: the macros use the last business day on or before them.
 - A value on a date outside {FIRST_DATE} to {LAST_DATE} cannot be answered. A period that runs past {LAST_DATE} is measured to
   {LAST_DATE}: select period_end so the end used is shown. A period starting before 2026-01-01 cannot be answered.
 - "My portfolio", "total" and "all accounts" mean all four accounts unless an account or owner is named.
@@ -128,7 +129,9 @@ RULES
   Fee answers group by account_id and currency so the unconverted CHF fee shows as its own row with NULL fees_usd.
 - Dividend yield uses dividend_yield(start, end). "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
 - Report amounts in USD unless the question asks for the account's own currency.
-- Always select the id column (account_id, security_id, txn_id or scope) next to the answer.
+- For a single total ("all", "total", one account's figure), return one row with no GROUP BY.
+  Return one row per account, owner, security or sale only when the question asks "by", "each" or "which",
+  and then select that id column (account_id, owner, security_id, txn_id or scope) next to the answer.
 - Name USD amount columns ending in _usd and percentage columns ending in _pct. Do not round; code formats the numbers.
 - Never wrap an answer in coalesce(..., 0): a missing value must stay NULL.
 - Do not use current_date, now() or today().

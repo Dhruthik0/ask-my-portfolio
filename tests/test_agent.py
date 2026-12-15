@@ -132,3 +132,11 @@ def test_provider_failure_propagates(monkeypatch):
 def test_prompt_names_every_account_and_security(con):
     for (name,) in q(con, "SELECT account_id FROM accounts UNION ALL SELECT security_id FROM securities UNION ALL SELECT name FROM securities"):
         assert name in agent.SYSTEM_PROMPT
+
+
+def test_prompt_says_weekend_dates_are_valid():  # eval run 1: a model refused 2026-09-27, a Sunday
+    assert "weekend" in agent.SYSTEM_PROMPT.lower()
+
+
+def test_prompt_separates_totals_from_breakdowns():  # eval run 1: a model listed per-security rows for a total
+    assert "a single total" in agent.SYSTEM_PROMPT.lower()
