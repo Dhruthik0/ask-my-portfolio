@@ -18,11 +18,11 @@ from agent.llm import CONFIGS, PROVIDER_ERRORS, available
 HERE = Path(__file__).resolve().parent
 RESULTS_JSON = HERE / "results.json"
 RESULTS_MD = HERE / "RESULTS.md"
-def stamp(extra=""):
+def stamp(agent_dir=HERE.parent / "agent"):
     """Which agent made an answer: the prompt plus the agent's code and views. Saved answers are kept, and shown in
     RESULTS.md, only for the current stamp, so every model in the table ran the same agent."""
-    code = "".join((HERE.parent / "agent" / f).read_text() for f in ("agent.py", "db.py", "views.sql"))
-    return hashlib.sha256((SYSTEM_PROMPT + code + extra).encode()).hexdigest()[:12]
+    code = "".join((agent_dir / f).read_text() for f in ("agent.py", "db.py", "views.sql"))
+    return hashlib.sha256((SYSTEM_PROMPT + code).encode()).hexdigest()[:12]
 
 
 STAMP = stamp()
@@ -102,8 +102,20 @@ def merge_records(saved_entry, model, stamp, records, questions):
     agent starts over: answers from an older agent say nothing about this one."""
     same = (saved_entry or {}).get("model") == model and (saved_entry or {}).get("stamp") == stamp
     old = {r["id"]: r for r in (saved_entry or {}).get("records", [])} if same else {}
-    old.update({r["id"]: r for r in records})
+    for r in records:  # a rate-limited rerun must not erase an answer the model already gave
+        if not (is_provider_error(r) and r["id"] in old and not is_provider_error(old[r["id"]])):
+            old[r["id"]] = r
     return [old[q["id"]] for q in questions if q["id"] in old]
+
+
+def is_provider_error(r):
+    return (r.get("error") or "").startswith("provider: ")
+
+
+def still_to_ask(saved_entry, model, stamp, questions):
+    """For --retry-errors: the questions with no saved answer from this agent, or only a provider error."""
+    have = {r["id"]: r for r in merge_records(saved_entry, model, stamp, [], questions)}
+    return [q for q in questions if q["id"] not in have or is_provider_error(have[q["id"]])]
 
 
 def rescore(records, questions, expected):
@@ -167,6 +179,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--configs", help="comma-separated, default: every config with a key and a model")
     parser.add_argument("--limit", type=int, help="only the first N questions")
+    parser.add_argument("--retry-errors", action="store_true", help="only ask questions with no saved answer or a provider error")
     args = parser.parse_args()
     questions = json.loads((HERE / "questions.json").read_text())
     expected = json.loads((HERE / "expected.json").read_text())
@@ -182,16 +195,20 @@ def main():
     saved = json.loads(RESULTS_JSON.read_text()) if RESULTS_JSON.exists() else {}
     for c in configs:
         model = os.getenv(CONFIGS[c]["model_env"])
+        todo = questions[: args.limit]
+        if args.retry_errors:
+            todo = still_to_ask(saved.get(c), model, STAMP, todo)
+        before = saved.get(c)
         records = []
-        for n, q in enumerate(questions[: args.limit], 1):
+        for n, q in enumerate(todo, 1):
             if n > 1:
                 time.sleep(pause)
             r = run_one(q, expected[q["id"]], c)
             records.append(r)
-            print(f"[{c}] {n:2}/{len(questions[: args.limit])} {q['id']:3} {'✓' if r['correct'] else '✗'}  {cell_text(r)[:90]}")
-        saved[c] = {"model": model, "stamp": STAMP, "date": date.today().isoformat(),
-                    "records": merge_records(saved.get(c), model, STAMP, records, questions)}
-        RESULTS_JSON.write_text(json.dumps(saved, indent=2, default=str) + "\n")
+            print(f"[{c}] {n:2}/{len(todo)} {q['id']:3} {'✓' if r['correct'] else '✗'}  {cell_text(r)[:90]}", flush=True)
+            saved[c] = {"model": model, "stamp": STAMP, "date": date.today().isoformat(),
+                        "records": merge_records(before, model, STAMP, records, questions)}
+            RESULTS_JSON.write_text(json.dumps(saved, indent=2, default=str) + "\n")  # after every answer: a stop loses nothing
         s = summarize(c, rescore(saved[c]["records"], questions, expected), questions)
         print(f"[{c}] {s['correct']}/{s['total']} correct\n")
     for entry in saved.values():  # models not rerun this time are scored against the current answers too

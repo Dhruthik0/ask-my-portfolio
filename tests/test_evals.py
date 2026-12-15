@@ -1,7 +1,7 @@
 import json
 
 from evals import run
-from evals.run import merge_records, rescore, run_one, score, summarize
+from evals.run import merge_records, rescore, run_one, score, still_to_ask, summarize
 
 R = lambda **k: {"refused": False, "error": None, "answer_column": "v", "columns": ["k", "v"], "rows": [], **k}
 
@@ -107,8 +107,14 @@ def test_results_md_leaves_out_answers_from_other_code(tmp_path, monkeypatch):  
     assert "| groq: `n`" in text and "| gemini" not in text and "older code: gemini" in text
 
 
-def test_the_stamp_covers_the_agent_code():
-    assert len(run.STAMP) == 12 and run.STAMP != run.stamp(extra="x")
+def test_the_stamp_covers_the_agent_code(tmp_path):  # (review 4) a prompt-only hash passed the old version of this test
+    import shutil
+    agent_dir = run.HERE.parent / "agent"
+    for f in ("agent.py", "db.py", "views.sql"):
+        shutil.copy(agent_dir / f, tmp_path / f)
+    assert run.stamp(tmp_path) == run.STAMP
+    (tmp_path / "db.py").write_text((tmp_path / "db.py").read_text() + "\n# a code change\n")
+    assert run.stamp(tmp_path) != run.STAMP
 
 
 def test_paraphrase_summary_leaves_out_provider_errors():  # 3 rate-limited wordings counted as "all 3 wrong"
@@ -142,3 +148,29 @@ def test_paraphrase_rerun_on_another_prompt_keeps_the_old_entry(tmp_path, monkey
     P.main()
     saved = json.loads((tmp_path / "r.json").read_text())
     assert saved["gemini: m"] == run1 and len(saved) == 2
+
+
+# --- findings from review round 4 ---
+def test_a_rate_limited_rerun_keeps_the_saved_answers():  # 3 good answers became provider errors
+    old = {"model": "m", "stamp": "s", "records": [{"id": "r1", "correct": True, "error": None}, {"id": "r2", "correct": True, "error": None}]}
+    new = [{"id": "r1", "correct": False, "error": "provider: RateLimitError"}, {"id": "r2", "correct": False, "error": "agent: boom"}]
+    merged = merge_records(old, "m", "s", new, QS)
+    assert merged[0]["correct"] is True and merged[1]["error"] == "agent: boom"
+
+
+def test_retry_errors_asks_only_the_missing_and_rate_limited():
+    qs = QS + [{"id": "r3", "group": "g"}]
+    saved = {"model": "m", "stamp": "s", "records": [{"id": "r1", "error": None}, {"id": "r2", "error": "provider: 429"}]}
+    assert [q["id"] for q in still_to_ask(saved, "m", "s", qs)] == ["r2", "r3"]
+    assert [q["id"] for q in still_to_ask(saved, "m", "other agent", qs)] == ["r1", "r2", "r3"]
+
+
+def test_paraphrase_marks_which_rows_are_held_out(tmp_path, monkeypatch):  # after-fix rows sat under a held-out header
+    import evals.paraphrase as P
+    monkeypatch.setattr(P, "RESULTS_MD", tmp_path / "P.md")
+    rec = {"id": "p01", "variant": 0, "correct": True, "error": None, "answer": "1", "refused": False, "reason": None,
+           "question": "q", "expected_text": "1"}
+    P.write_markdown({f"gemini: m @ {P.HELD_OUT_STAMP}": {"model": "m", "date": "d", "records": [rec]},
+                      "gemini: m @ later0000000": {"model": "m", "date": "d", "records": [rec]}})
+    text = (tmp_path / "P.md").read_text()
+    assert f"gemini: m @ {P.HELD_OUT_STAMP} (held out)" in text and "gemini: m @ later0000000 (after fixes, not held out)" in text
