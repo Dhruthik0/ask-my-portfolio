@@ -22,7 +22,6 @@ MAX_ROWS = 200
 TIMEOUT_SECONDS = 10
 DEADLINE_SECONDS = 90  # no new model call after this; a call already running may finish
 NO_DATA = "The data can't answer this."
-NO_MATCH = "No matching records in the data."
 MAX_TEXT = 1000  # longest text cell returned; the database caps memory, not the size of the reply
 FALLBACK_EXPLANATION = "Computed by the SQL shown below."
 
@@ -31,6 +30,7 @@ CON = db.connect()
 FIRST_DATE, LAST_DATE = CON.execute("SELECT * FROM coverage").fetchone()
 COVERAGE_NOTE = f" (Data covers {FIRST_DATE} to {LAST_DATE}.)"
 OUTSIDE = f"The data covers only {FIRST_DATE} to {LAST_DATE}."
+NO_MATCH = f"No matching records in the data, which covers {FIRST_DATE} to {LAST_DATE}."  # true even when the SQL's period is outside it
 # Years the model's own words may name without a question asking about them: the data years and one either side.
 DATA_YEARS = {str(y) for y in range(FIRST_DATE.year - 1, LAST_DATE.year + 2)}
 ACCOUNTS = CON.execute("SELECT account_id, owner, account_type, currency FROM accounts ORDER BY 1").fetchall()
@@ -165,7 +165,8 @@ EXAMPLES
 SYSTEM_PROMPT = _build_prompt()
 
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
-STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+# A string literal (group 1) or a comment. Checks read the SQL without comments, and the code checks without literals.
+SQL_PARTS = re.compile(r"('(?:[^']|'')*')|--[^\n]*|/\*.*?\*/", re.S)
 DATE_LITERAL = re.compile(r"'(\d{4}-\d{2}-\d{2})'")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
@@ -180,8 +181,19 @@ ALLOWED_DIGITS = re.compile(
 
 # Every answer must read the data: FROM or JOIN one of the objects, or call data_first()/data_last(). A SELECT of
 # typed-in figures would pass for a computed answer, and a bare name could be a column alias ("13500 AS cash").
-DATA_READ = re.compile(r"\b(?:from|join)\s+(?:" + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
+DATA_READ = re.compile(r'\b(?:from|join)\s+(?:"?main"?\.)?"?(?:'
+                       + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
                        + r")\b|\bdata_(?:first|last)\s*\(", re.I)
+# Lists, structs, maps, unions, blobs and bit strings can be huge, and are converted whole when fetched.
+NESTED = re.compile(r"\]$|^(?:STRUCT|MAP|UNION)\(|^(?:BLOB|BIT)$")
+
+
+def without_comments(sql):
+    return SQL_PARTS.sub(lambda m: m.group(1) or " ", sql)
+
+
+def code_only(sql):
+    return SQL_PARTS.sub(lambda m: "''" if m.group(1) else " ", sql)
 
 
 def parse_reply(text):
@@ -203,7 +215,7 @@ def check_sql(sql):
     statements = duckdb.extract_statements(sql)
     if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
         raise ValueError("Send exactly one SELECT (or WITH ... SELECT) statement.")
-    code = STRING_LITERAL.sub("''", sql)
+    code = code_only(sql)
     if CLOCK.search(code):
         raise ValueError(f"Do not use the current date or time; the latest data date is DATE '{LAST_DATE}'.")
     if not DATA_READ.search(code):
@@ -233,6 +245,9 @@ def run_sql(sql):
     try:
         cursor.execute(sql)
         columns = [d[0] for d in cursor.description]
+        odd = [d[0] for d in cursor.description if NESTED.search(str(d[1]))]
+        if odd:  # refused before fetching: a 5M-element list would otherwise be converted whole
+            raise ValueError(f"Select plain values (numbers, text, dates), not lists, structs or binary data: {', '.join(odd)}.")
         rows = cursor.fetchmany(MAX_ROWS + 1)
     except duckdb.InterruptException:
         raise ValueError("query timed out") from None
@@ -247,6 +262,9 @@ def format_value(value, column):
         return "n/a"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
+    name = column.lower()
+    if "rate" in name and not name.endswith("_pct"):  # an FX rate such as EURUSD 1.0632, not an amount
+        return f"{value:,.4f}"
     text = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
     if column.lower().endswith("_usd"):
         return text + " USD"
@@ -288,6 +306,9 @@ def format_answer(columns, rows, column, truncated):
     answer = "; ".join(parts)
     if len(rows) > 10:
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
+    ends = {row[j] for row in rows for j, c in enumerate(columns) if c.lower() == "period_end"} - {None}
+    if ends == {str(LAST_DATE)}:  # "Q4 2026" was cut short at the data end, or ran to it
+        answer += f" (measured to {LAST_DATE}, the last day of data)"
     return answer
 
 
@@ -303,9 +324,10 @@ def clean_text(text, fallback, question=""):
 def empty_reason(sql, rows):
     """Why the answer column has no value: the row exists but its figure is missing (the CHF fee has no USD rate),
     the SQL's dates fall outside the data, or nothing matched inside it (no fees in Q1, no account ACC-9)."""
-    if any(v is not None for row in rows for v in row):
+    # A figure beside the empty answer (the CHF fee's 31.47) means the row exists; ids, typed-in text and zero counts don't.
+    if any(isinstance(v, (int, float)) and not isinstance(v, bool) and v != 0 for row in rows for v in row):
         return NO_DATA
-    dates = DATE_LITERAL.findall(sql)
+    dates = DATE_LITERAL.findall(without_comments(sql))
     inside = not dates or (f"{FIRST_DATE.year}-01-01" <= min(dates) <= str(LAST_DATE) and max(dates) >= str(FIRST_DATE))
     return NO_MATCH if inside else OUTSIDE
 

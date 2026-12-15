@@ -47,7 +47,7 @@ def test_file_read_never_returns_rows(monkeypatch):   # Review Focus 3
 
 def test_no_rows_is_refusal(monkeypatch):   # Review Focus 5
     fake(monkeypatch, '{"sql": "SELECT account_id, amount_usd AS fees_usd FROM txn_clean WHERE type=\'FEE\' AND account_id=\'ACC-9\'", "answer_column": "fees_usd", "explanation": "x"}')
-    r = ask("fees for ACC-9?"); assert r["refused"] and r["reason"] == "No matching records in the data."
+    r = ask("fees for ACC-9?"); assert r["refused"] and r["reason"] == NO_MATCH_TEXT
 
 
 def test_null_answer_is_refusal(monkeypatch):   # Review Focus 5
@@ -177,13 +177,13 @@ def test_whole_portfolio_scope_is_not_a_label(monkeypatch):
 def test_labels_use_ids_not_names_or_dates(monkeypatch):
     fake(monkeypatch, '{"sql": "SELECT security_id, name, asset_class, yield_pct, period_end FROM dividend_yield(DATE \'2026-01-01\', '
                       'DATE \'2026-11-30\') WHERE asset_class = \'bond\' ORDER BY yield_pct DESC", "answer_column": "yield_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == "EUBF: 3.21%; USBF: 2.77%"
+    assert ask("q")["answer"] == "EUBF: 3.21%; USBF: 2.77% (measured to 2026-11-30, the last day of data)"
 
 
 def test_nothing_in_a_period_inside_the_data_says_so(monkeypatch):  # "fees in Q1" was "can't answer"
     fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\' '
                       'AND date BETWEEN DATE \'2026-01-01\' AND DATE \'2026-03-31\'", "answer_column": "fees_usd", "explanation": "x"}')
-    r = ask("fees in Q1 2026?"); assert r["refused"] and r["reason"] == "No matching records in the data."
+    r = ask("fees in Q1 2026?"); assert r["refused"] and r["reason"] == NO_MATCH_TEXT
 
 
 def test_unconverted_value_is_not_reported_as_no_records(monkeypatch):  # the CHF fee exists but has no USD value
@@ -233,7 +233,7 @@ def test_sql_must_read_the_data(monkeypatch):  # SELECT 13500.00 AS gain_usd pas
 
 def test_unknown_account_inside_the_data_has_no_records(monkeypatch):
     fake(monkeypatch, GOOD.replace("FROM account_value(DATE \'2026-09-30\')", "FROM account_value(DATE \'2026-09-30\') WHERE account_id = \'ACC-9\'"))
-    assert ask("q")["reason"] == "No matching records in the data."
+    assert ask("q")["reason"] == NO_MATCH_TEXT
 
 
 def test_before_the_first_data_day_is_outside(monkeypatch):  # 2026-01-01 is a holiday before 2026-01-02
@@ -296,3 +296,48 @@ def test_prompt_rules_from_the_held_out_check():  # each wording below was misse
     assert "do not move it to 2026-01-02" in p                  # "from January 1" run from the first data day
     assert "scope = the owner's name" in p                      # an owner's combined return added up by hand
     assert "never add, average or recompute" in p
+
+
+# --- findings from review round 3 ---
+NO_MATCH_TEXT = "No matching records in the data, which covers 2026-01-02 to 2026-11-30."
+
+
+def test_no_match_names_the_coverage():  # "month(date) = 12" got a plain "no records", read as "no fees in December"
+    assert agent.NO_MATCH == NO_MATCH_TEXT
+
+
+@pytest.mark.parametrize("sql", ["SELECT range(5000000) AS r, count(*) AS n FROM coverage", "SELECT {'a': 1} AS s FROM coverage",
+                                 "SELECT map([1], [2]) AS m FROM coverage", "SELECT 'x'::BLOB AS b FROM coverage",
+                                 "SELECT [1, 2]::INTEGER[2] AS a FROM coverage", "SELECT '101'::BIT AS b FROM coverage"])
+def test_lists_and_structs_are_refused_before_fetching(sql):  # a 5M-element list went out as a 44 MB cell
+    with pytest.raises(ValueError, match="plain values"):
+        agent.run_sql(sql)
+
+
+def test_a_count_or_typed_id_beside_an_empty_sum_is_no_match(monkeypatch):  # was "The data can't answer this."
+    fake(monkeypatch, '{"sql": "SELECT \'ACC-1\' AS account_id, count(*) AS n, sum(amount_usd) AS withdrawals_usd FROM txn_clean '
+                      'WHERE type = \'WITHDRAWAL\' AND account_id = \'ACC-1\'", "answer_column": "withdrawals_usd", "explanation": "x"}')
+    assert ask("q")["reason"] == NO_MATCH_TEXT
+
+
+def test_a_period_cut_at_the_data_end_says_so(monkeypatch):  # "return in Q4 2026" covers only Oct 1 to Nov 30
+    fake(monkeypatch, '{"sql": "SELECT return_pct, period_end FROM modified_dietz(DATE \'2026-10-01\', DATE \'2026-12-31\') '
+                      'WHERE scope = \'ACC-3\'", "answer_column": "return_pct", "explanation": "x"}')
+    assert ask("q")["answer"] == "-6.34% (measured to 2026-11-30, the last day of data)"
+
+
+def test_fx_rates_show_four_decimals(monkeypatch):  # EURUSD 1.0632 showed as "1.06 USD"
+    fake(monkeypatch, '{"sql": "SELECT rate_to_usd FROM fx_rates WHERE currency = \'EUR\' AND date = DATE \'2026-06-30\'", '
+                      '"answer_column": "rate_to_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "1.0632"
+
+
+@pytest.mark.parametrize("sql", ["SELECT 13500 AS gain_usd -- from accounts", "SELECT 13500 AS gain_usd /* join holdings */"])
+def test_a_comment_does_not_count_as_reading_the_data(sql):
+    with pytest.raises(ValueError, match="data"): check_sql(sql)
+
+
+@pytest.mark.parametrize("sql", ["SELECT count(*) AS n FROM main.accounts", 'SELECT count(*) AS n FROM "accounts"',
+                                 "SELECT count(*) AS n FROM /* all */ accounts", "SELECT count(*) AS n FROM accounts -- as of now (latest day)"])
+def test_quoted_names_and_comments_are_accepted(sql):  # each cost a retry
+    assert check_sql(sql)
