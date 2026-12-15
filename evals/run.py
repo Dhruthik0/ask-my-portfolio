@@ -97,6 +97,25 @@ def summarize(config, records, questions):
     }
 
 
+def load():
+    """The saved results. Another run may be mid-write in an older version that wrote in place, so read again."""
+    for _ in range(50):
+        try:
+            return json.loads(RESULTS_JSON.read_text()) if RESULTS_JSON.exists() else {}
+        except json.JSONDecodeError:
+            time.sleep(0.1)
+    return json.loads(RESULTS_JSON.read_text())
+
+
+def save(config, entry):
+    """Re-read, replace this model's entry, write atomically: a second run of another model keeps its answers."""
+    saved = load()
+    saved[config] = entry
+    tmp = RESULTS_JSON.with_name(f".{RESULTS_JSON.name}.{os.getpid()}")
+    tmp.write_text(json.dumps(saved, indent=2, default=str) + "\n")
+    os.replace(tmp, RESULTS_JSON)
+
+
 def merge_records(saved_entry, model, stamp, records, questions):
     """New answers replace old ones by question id, so a partial rerun keeps the rest. A different model or a changed
     agent starts over: answers from an older agent say nothing about this one."""
@@ -145,7 +164,8 @@ def write_markdown(saved, questions):
         s = summarize(c, saved[c]["records"], questions)
         cost = f"${s['cost_per_question']:.5f}" if s["cost_per_question"] is not None else "n/a (free tier)"
         ms = lambda v: f"{v / 1000:.1f} s" if v is not None else "n/a"
-        lines.append(f"| {c}: `{saved[c]['model']}` | {saved[c]['date']} | {s['correct']}/{s['total']} | "
+        partial = f" (incomplete: {s['total']} of {len(questions)} asked)" if s["total"] < len(questions) else ""
+        lines.append(f"| {c}: `{saved[c]['model']}`{partial} | {saved[c]['date']} | {s['correct']}/{s['total']} | "
                      f"{s['correct'] / s['total'] * 100:.0f}% | {s['provider_errors']} | {s['agent_errors']} | "
                      f"{ms(s['median_ms'])} | {ms(s['max_ms'])} | {s['mean_tokens_in']:.0f} / {s['mean_tokens_out']:.0f} | {cost} |")
     groups = list(dict.fromkeys(q["group"] for q in questions))
@@ -192,13 +212,12 @@ def main():
     if not configs:
         raise SystemExit("No model to run: add a key and a model to .env (see .env.example).")
     pause = float(os.getenv("EVAL_PAUSE_SECONDS", "4"))
-    saved = json.loads(RESULTS_JSON.read_text()) if RESULTS_JSON.exists() else {}
     for c in configs:
         model = os.getenv(CONFIGS[c]["model_env"])
+        before = load().get(c)
         todo = questions[: args.limit]
         if args.retry_errors:
-            todo = still_to_ask(saved.get(c), model, STAMP, todo)
-        before = saved.get(c)
+            todo = still_to_ask(before, model, STAMP, todo)
         records = []
         for n, q in enumerate(todo, 1):
             if n > 1:
@@ -206,11 +225,12 @@ def main():
             r = run_one(q, expected[q["id"]], c)
             records.append(r)
             print(f"[{c}] {n:2}/{len(todo)} {q['id']:3} {'✓' if r['correct'] else '✗'}  {cell_text(r)[:90]}", flush=True)
-            saved[c] = {"model": model, "stamp": STAMP, "date": date.today().isoformat(),
-                        "records": merge_records(before, model, STAMP, records, questions)}
-            RESULTS_JSON.write_text(json.dumps(saved, indent=2, default=str) + "\n")  # after every answer: a stop loses nothing
-        s = summarize(c, rescore(saved[c]["records"], questions, expected), questions)
+            save(c, {"model": model, "stamp": STAMP, "date": date.today().isoformat(),  # after every answer: a stop loses nothing
+                     "records": merge_records(before, model, STAMP, records, questions)})
+        entry = load().get(c) or {"records": []}
+        s = summarize(c, rescore(entry["records"], questions, expected), questions)
         print(f"[{c}] {s['correct']}/{s['total']} correct\n")
+    saved = load()
     for entry in saved.values():  # models not rerun this time are scored against the current answers too
         rescore(entry["records"], questions, expected)
     write_markdown(saved, questions)

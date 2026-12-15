@@ -174,3 +174,52 @@ def test_paraphrase_marks_which_rows_are_held_out(tmp_path, monkeypatch):  # aft
                       "gemini: m @ later0000000": {"model": "m", "date": "d", "records": [rec]}})
     text = (tmp_path / "P.md").read_text()
     assert f"gemini: m @ {P.HELD_OUT_STAMP} (held out)" in text and "gemini: m @ later0000000 (after fixes, not held out)" in text
+
+
+# --- findings from review round 5 ---
+def test_paraphrase_unstamped_rows_say_the_prompt_is_not_recorded(tmp_path, monkeypatch):  # run 1 showed as "after fixes"
+    import evals.paraphrase as P
+    monkeypatch.setattr(P, "RESULTS_MD", tmp_path / "P.md")
+    rec = {"id": "p01", "variant": 0, "correct": True, "error": None, "answer": "1", "refused": False, "reason": None,
+           "question": "q", "expected_text": "1"}
+    P.write_markdown({"gemini: m": {"model": "m", "date": "d", "records": [rec]}})
+    text = (tmp_path / "P.md").read_text()
+    assert "gemini: m (prompt not recorded)" in text and "after fixes" not in text.split("## ")[-1]
+
+
+def test_results_md_flags_an_incomplete_run(tmp_path, monkeypatch):  # 9/10 sat beside 28/28 under "Questions: 28"
+    monkeypatch.setattr(run, "RESULTS_MD", tmp_path / "R.md")
+    rec = {"id": "r1", "correct": True, "refused": False, "error": None, "answer": "1", "latency_ms": 1, "tokens_in": 1,
+           "tokens_out": 1, "cost_usd": None, "attempts": 1}
+    qs = [{"id": "r1", "question": "x", "type": "number", "group": "g"}, {"id": "r2", "question": "y", "type": "number", "group": "g"}]
+    run.write_markdown({"gemini": {"model": "m", "stamp": run.STAMP, "date": "d", "records": [rec]}}, qs)
+    assert "(incomplete: 1 of 2 asked)" in (tmp_path / "R.md").read_text()
+
+
+def test_two_eval_runs_do_not_wipe_each_other(tmp_path, monkeypatch):  # each rewrote the whole file from its own copy
+    monkeypatch.setattr(run, "RESULTS_JSON", tmp_path / "r.json")
+    (tmp_path / "r.json").write_text(json.dumps({"groq": {"model": "g", "records": []}}))
+    run.save("gemini", {"model": "m", "records": []})
+    assert set(json.loads((tmp_path / "r.json").read_text())) == {"groq", "gemini"}
+
+
+def test_paraphrase_rerun_keeps_answers_when_rate_limited(tmp_path, monkeypatch):  # three right answers became 429s
+    import sys
+    import agent.agent as agent_mod
+    import agent.llm as llm
+    import evals.paraphrase as P
+    monkeypatch.setattr(P, "RESULTS_JSON", tmp_path / "r.json")
+    monkeypatch.setattr(P, "RESULTS_MD", tmp_path / "R.md")
+    monkeypatch.setattr(P, "QUESTIONS", [q for q in P.QUESTIONS if q[0] == "p45"])
+    monkeypatch.setattr(llm, "available", lambda: ["gemini"])
+    monkeypatch.setenv(llm.CONFIGS["gemini"]["model_env"], "m")
+    def rate_limited(q, c=None):
+        raise RuntimeError("429 rate limit")
+    monkeypatch.setattr(agent_mod, "ask", rate_limited)
+    good = [{"id": "p45", "variant": v, "correct": True, "error": None, "answer": None, "refused": True, "reason": "No.",
+             "question": "q", "expected_text": "refuse"} for v in range(3)]
+    key = f"gemini: m @ {P.prompt_stamp()}"
+    (tmp_path / "r.json").write_text(json.dumps({key: {"model": "m", "date": "2026-12-15", "records": good}}))
+    monkeypatch.setattr(sys, "argv", ["x", "--configs", "gemini", "--pause", "0"])
+    P.main()
+    assert [r["correct"] for r in json.loads((tmp_path / "r.json").read_text())[key]["records"]] == [True, True, True]

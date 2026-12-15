@@ -272,6 +272,12 @@ def score_one(kind, want, result, no_match):
     return bool(rows) and column in result["columns"] and matches(rows[0][result["columns"].index(column)], 0.0)
 
 
+def prompt_stamp():
+    """The prompt and views a row ran on. Held out means the prompt had not seen these questions."""
+    from agent.agent import SYSTEM_PROMPT
+    return hashlib.sha256((SYSTEM_PROMPT + (HERE.parent / "agent" / "views.sql").read_text()).encode()).hexdigest()[:12]
+
+
 def is_provider_error(r):
     return (r.get("error") or "").startswith("provider: ")
 
@@ -301,7 +307,10 @@ def write_markdown(saved):
              "| Model @ prompt | First run | Correct | Accuracy | All 3 right | Mixed | All 3 wrong | Provider errors |",
              "|---|---|---|---|---|---|---|---|"]
     kinds = {qid: kind for qid, kind, _ in QUESTIONS}
-    label = lambda key: key + (" (held out)" if key.endswith(f"@ {HELD_OUT_STAMP}") else " (after fixes, not held out)")
+    def label(key):
+        if " @ " not in key:
+            return key + " (prompt not recorded)"
+        return key + (" (held out)" if key.endswith(f"@ {HELD_OUT_STAMP}") else " (after fixes, not held out)")
     for c, entry in saved.items():
         s = summary(entry["records"])
         lines.append(f"| {label(c)} | {entry['date']} | {s['right']}/{s['answered']} | {s['right'] / max(s['answered'], 1) * 100:.0f}% "
@@ -355,7 +364,7 @@ def load():
 
 
 def main():
-    from agent.agent import NO_MATCH, SYSTEM_PROMPT
+    from agent.agent import NO_MATCH
     from agent.llm import CONFIGS, available
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -366,7 +375,7 @@ def main():
     want = expected()
     order = {(qid, v): i for i, (qid, _, texts) in enumerate(QUESTIONS) for v in range(len(texts))}
     configs = [c for c in (args.configs or available()) if c in available()]
-    stamp = hashlib.sha256((SYSTEM_PROMPT + (HERE.parent / "agent" / "views.sql").read_text()).encode()).hexdigest()[:12]
+    stamp = prompt_stamp()
     for c in configs:
         model = os.getenv(CONFIGS[c]["model_env"])
         # One entry per model and prompt: a rerun after the prompt changes is a new row, never merged into the old one.
@@ -381,7 +390,9 @@ def main():
                 time.sleep(args.pause)
             rec = ask_one(text, kind, want[qid], c, NO_MATCH)
             rec.update(id=qid, variant=v, question=text, expected_text=str(want[qid])[:80])
-            done[(qid, v)] = rec
+            old = done.get((qid, v))
+            if not (is_provider_error(rec) and old and not is_provider_error(old)):  # a rate limit never erases an answer
+                done[(qid, v)] = rec
             print(f"[{c}] {n:3}/{len(todo)} {qid} w{v + 1} {'✓' if rec['correct'] else '✗'} "
                   f"{(rec['error'] or (('refused: ' + str(rec['reason'])) if rec['refused'] else rec['answer']) or '')[:90]}", flush=True)
             # ponytail: re-read, update this entry, write; another run's next write restores anything a race drops
