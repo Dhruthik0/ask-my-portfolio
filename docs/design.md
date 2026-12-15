@@ -109,9 +109,8 @@ Built once at startup into a DuckDB file, then opened read-only for the agent.
 
 Rules the views follow:
 
-- **The raw `prices` and `transactions` tables are renamed `raw_prices` and `raw_transactions`** after
-  loading. SQL that reaches for the uncleaned data by its obvious name fails instead of silently
-  returning pence prices.
+- **The raw `prices` and `transactions` tables are dropped** once `prices_clean` and `txn_clean` are
+  built from them. No query can reach the uncleaned data, so none can return GB1's pence prices.
 - **Price and FX on a date** use the last row on or before that date, so weekend dates work.
 - **Values** convert at the FX rate of the valuation date. **Transactions** convert at the FX rate
   of the transaction date.
@@ -138,13 +137,17 @@ Rules the views follow:
 1. The model returns `cannot_answer` with a reason when the question is outside the data: dates
    outside 2026-01-02 to 2026-11-30, securities or currencies not in the data, anything needing
    outside facts such as a benchmark or tax rules.
-2. If the SQL returns no rows, or a NULL answer in every row, code replies "the data can't answer
-   this". A NULL in only some rows is shown as `n/a` (the unconverted CHF fee).
+2. If the SQL returns no rows, or a NULL answer in every row, code picks the reply from the SQL's dates:
+   "The data covers only 2026-01-02 to 2026-11-30." when they fall outside the data, "No matching records
+   in the data." when nothing matched inside it (fees in Q1, account ACC-9), and "The data can't answer
+   this." when the rows exist but the figure is missing. A NULL in only some rows is shown as `n/a` (the
+   unconverted CHF fee).
 
 **SQL safety** (the SQL comes from a model, so it is untrusted input)
 
 - Read-only connection, external file access switched off.
-- One statement, must start with `SELECT` or `WITH`.
+- One statement, which DuckDB's own parser must classify as a SELECT (so `WITH`, `FROM`-first and a
+  trailing comment all pass), reading at least one data object and not the real clock.
 - Row cap of 200 and a query timeout.
 
 ### 5.4 API and web page
@@ -202,7 +205,7 @@ quota cannot finish the eval run, the fallback is the brief's offer: ask Atrean 
 | Ambiguous | 1 | "the bond fund" when there are two |
 | Edge cases | 3 | a month with no data, an account that does not exist, an instruction disguised as a question |
 
-- Scoring by answer type: a number within 0.01 or 0.1%; a labelled set where every label matches;
+- Scoring by answer type: a number within 0.01 (no relative tolerance); a labelled set where every label matches;
   a label such as an account id; or a refusal.
 - Per question and per config: correct or not, latency, tokens in and out, cost.
 - **Cost on a free tier is $0 billed.** The table reports tokens and the cost at the provider's
@@ -241,7 +244,7 @@ Each of these is a call made in this design and is reported in the README.
 ## 7. Edge cases
 
 Found by probing the built data layer on 2026-12-15 and by reading the design against likely inputs.
-"Refusal" means the reply "the data can't answer this" or the model's own reason.
+"Refusal" means one of the fixed replies in 5.3 or the model's own reason.
 
 | Input or condition | Handling |
 |---|---|
@@ -253,11 +256,11 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | Period starting before 2026-01-01 | No rows → refusal. Was returning 15.51%. |
 | Period starting 2026-01-01 | Start value 0; accounts open with their first deposit. |
 | Period before an account is funded | Return is NULL → refusal for that scope. |
-| Account, owner or security not in the data | No rows → refusal. The prompt lists the valid ones. |
+| Account, owner or security not in the data | No rows → "No matching records in the data." The prompt lists the valid ones. |
 | Currency other than USD, EUR, GBP | Refusal. The CHF fee is shown as its own unconverted row. |
-| A sum over nothing (fees in December) | NULL → refusal. The prompt forbids turning NULL into 0. |
+| A sum over nothing (fees in Q1) | NULL → "No matching records in the data." The prompt forbids turning NULL into 0. |
 | Division by zero, NaN, infinity | Treated as NULL. |
-| SQL reads the raw pence prices | Raw tables are renamed, so the query fails and the model retries on the clean view. |
+| SQL reads the raw pence prices | Raw tables are dropped, so the query fails and the model retries on the clean table. |
 | SQL that is not one read-only SELECT; file or environment access | Rejected before running; the connection is read-only with external access off. |
 | SQL uses the real clock (`current_date`) | Rejected; the model is told to use 2026-11-30. |
 | Runaway query | 10-second limit, 200-row cap, 512 MB memory limit. |
