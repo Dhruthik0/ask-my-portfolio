@@ -50,7 +50,8 @@ OBJECTS = [
      "on a USD cost basis (each buy at its own date's rate); gain_usd_at_sale_fx = gain x the sale-date rate"),
     ("positions_daily", "positions_daily", "units and USD value of every held position on every business day"),
     ("coverage", "coverage", "first and last date with data"),
-    ("fx_on(d)", "fx_on(DATE '2026-05-31')", "rate per currency on d, or on the last business day before it (weekends, holidays)"),
+    ("fx_on(d)", "fx_on(DATE '2026-05-31')", "rate = USD per one unit of the currency on d, or on the last business day before it "
+     "(weekends, holidays); divide a USD amount by it to get that currency"),
     ("price_on(d)", "price_on(DATE '2026-05-31')", "closing price per security on d, or on the last business day before it, in the security's currency"),
     ("holdings(d)", "holdings(DATE '2026-06-30')", "positions held at the close of date d; value, cost and unrealized_gain in the security's currency; "
      "value_usd at the rate of d; cost_usd at each buy's own rate; unrealized_gain_usd = value_usd - cost_usd"),
@@ -86,6 +87,12 @@ EXAMPLES = [
         "sql": "SELECT account_id, security_id, unrealized_gain_usd FROM holdings(DATE '2026-03-31') "
                "ORDER BY unrealized_gain_usd DESC LIMIT 1",
         "answer_column": "unrealized_gain_usd",
+    },
+    {
+        "question": "What was ACC-2 worth in pounds on 2026-03-31?",
+        "sql": "SELECT v.account_id, v.total_usd / f.rate AS total_gbp FROM account_value(DATE '2026-03-31') v, "
+               "fx_on(DATE '2026-03-31') f WHERE v.account_id = 'ACC-2' AND f.currency = 'GBP'",
+        "answer_column": "total_gbp",
     },
     {
         "question": "What was my portfolio worth on 2024-12-31?",
@@ -154,7 +161,7 @@ RULES
   per-account yield, so use cannot_answer for one. "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
 - Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
   Sum local-currency amounts per currency (GROUP BY currency): never add amounts in different currencies (T0127 is a
-  CHF fee in ACC-3, a EUR account).
+  CHF fee in ACC-3, a EUR account). To convert, USD into EUR or GBP: divide by the rate; EUR or GBP into USD: multiply.
 - For a single total ("all", "total", one account's figure), return one row with no GROUP BY.
   Return one row per account, owner, security or sale only when the question asks "by", "each" or "which",
   and then select that id column (account_id, owner, security_id, txn_id or scope) next to the answer.
@@ -275,8 +282,8 @@ def format_value(value, column):
     if ("rate" in name and not name.endswith("_pct")) or FX_PAIR.fullmatch(name):  # an FX rate such as EURUSD 1.0632, not an amount
         return f"{value:,.4f}"
     text = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
-    if column.lower().endswith("_usd"):
-        return text + " USD"
+    if name[-4:] in ("_usd", "_eur", "_gbp", "_chf"):
+        return f"{text} {name[-3:].upper()}"
     if column.lower().endswith("_pct"):
         return text + "%"
     return text

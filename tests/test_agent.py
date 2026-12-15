@@ -403,3 +403,25 @@ def test_variant_columns_are_refused_and_odd_values_are_cut():  # range(5000000)
 def test_an_apostrophe_in_a_quoted_name_is_not_a_string():  # cost a retry with the wrong message
     assert check_sql('SELECT sum(total_usd) AS "Tomas Novak\'s total_usd" FROM account_value(DATE \'2026-09-30\') '
                      "WHERE owner = 'Tomas Novak'")
+
+
+def test_prompt_says_which_way_to_convert():  # gemini multiplied fx_on's rate: ACC-1 in euros 341,019.63, not 285,194.93
+    p = agent.SYSTEM_PROMPT
+    fx_on_line = next(line for line in p.splitlines() if line.startswith("- fx_on(d)"))
+    assert "divide" in fx_on_line
+    assert "USD into EUR or GBP: divide by the rate; EUR or GBP into USD: multiply" in p
+
+
+def test_conversion_example_divides_and_runs():  # a worked example of USD into another currency
+    ex = next(e for e in agent.EXAMPLES if "in pounds" in e["question"])
+    assert "/ f.rate" in ex["sql"]
+    columns, rows, _ = agent.run_sql(check_sql(ex["sql"]))
+    total_usd, rate = agent.CON.execute("SELECT v.total_usd, f.rate FROM account_value(DATE '2026-03-31') v, "
+                                        "fx_on(DATE '2026-03-31') f WHERE v.account_id = 'ACC-2' AND f.currency = 'GBP'").fetchone()
+    assert rows[0][columns.index(ex["answer_column"])] == pytest.approx(total_usd / rate)
+
+
+def test_euro_and_pound_columns_show_their_unit(monkeypatch):  # "839,735.37" had no currency
+    fake(monkeypatch, '{"sql": "SELECT sum(total_usd) / (SELECT rate FROM fx_on(DATE \'2026-06-30\') WHERE currency = \'EUR\') AS total_eur '
+                      'FROM account_value(DATE \'2026-06-30\')", "answer_column": "total_eur", "explanation": "x"}')
+    assert ask("q")["answer"] == "839,735.37 EUR"
