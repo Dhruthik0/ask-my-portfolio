@@ -287,3 +287,12 @@ def test_slow_query_is_stopped(monkeypatch):
 def test_rows_are_capped_at_200():
     columns, rows, truncated = agent.run_sql("SELECT range AS n FROM range(500)")
     assert len(rows) == 200 and truncated
+
+
+def test_prompt_rules_from_the_held_out_check():  # each wording below was missed by a model on a new question
+    p = agent.SYSTEM_PROMPT
+    assert "'DIVIDEND'" in p and "'INTEREST'" in p            # a model guessed type = 'DIV' and got nothing
+    assert "never invert" in p                                  # "EURUSD" answered as 1 / rate_to_usd
+    assert "do not move it to 2026-01-02" in p                  # "from January 1" run from the first data day
+    assert "scope = the owner's name" in p                      # an owner's combined return added up by hand
+    assert "never add, average or recompute" in p

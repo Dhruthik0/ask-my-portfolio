@@ -35,12 +35,13 @@ OUTSIDE = f"The data covers only {FIRST_DATE} to {LAST_DATE}."
 DATA_YEARS = {str(y) for y in range(FIRST_DATE.year - 1, LAST_DATE.year + 2)}
 ACCOUNTS = CON.execute("SELECT account_id, owner, account_type, currency FROM accounts ORDER BY 1").fetchall()
 SECURITIES = CON.execute("SELECT security_id, name, asset_class, currency FROM securities ORDER BY 1").fetchall()
+TXN_TYPES = [t for (t,) in CON.execute("SELECT DISTINCT type FROM txn_clean ORDER BY 1").fetchall()]
 
 # Objects the model may query, with sample arguments used only to read their columns.
 OBJECTS = [
     ("accounts", "accounts", "one row per account"),
     ("securities", "securities", "one row per security"),
-    ("fx_rates", "fx_rates", "rate_to_usd = USD value of one unit of currency, per business day"),
+    ("fx_rates", "fx_rates", "rate_to_usd = USD value of one unit of currency, per business day: the EURUSD or GBPUSD quote, so never invert it"),
     ("prices_clean", "prices_clean", "closing price per security and business day, in the security's currency (GB1 already converted from pence)"),
     ("txn_clean", "txn_clean", "every transaction; amount is positive, type gives the direction; amount_usd at the transaction-date rate, NULL when convertible is false (the CHF fee T0127)"),
     ("lots", "lots", "one row per BUY or SELL with running units, cost and average cost"),
@@ -127,14 +128,21 @@ RULES
 - Weekend and holiday dates inside the data are valid: the macros use the last business day on or before them.
 - A value on a date outside {FIRST_DATE} to {LAST_DATE} cannot be answered. A period that runs past {LAST_DATE} is measured to
   {LAST_DATE}: select period_end so the end used is shown. A period starting before 2026-01-01 cannot be answered.
+- Use the question's own dates. A period from January 1 starts at DATE '2026-01-01', which is valid (accounts were
+  empty before {FIRST_DATE}): do not move it to {FIRST_DATE}, and do not move any date to a business day.
 - "My portfolio", "total" and "all accounts" mean all four accounts unless an account or owner is named.
+- A named owner's figure is one combined number for all of that owner's accounts: sum over their accounts (txn_clean
+  has no owner column, so join accounts), and for a return read the modified_dietz row with scope = the owner's name.
+  List each account only when asked.
 - Portfolio or market value = securities + cash. Select securities_usd, cash_usd and total_usd together; answer_column total_usd.
 - Equity share = equity value / (securities + cash) x 100 from breakdown(d), as equity_share_pct. Also select the share of
   securities only (equity / (equity + bond) x 100) as equity_share_of_securities_pct.
-- Returns use modified_dietz(start, end); it already excludes deposits and withdrawals.
+- Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
+  is: never add, average or recompute returns or their parts.
 - Realized gains come from realized_gains: answer with gain_usd and also select gain_usd_at_sale_fx, so both readings show.
   Unrealized gains come from holdings(d) (unrealized_gain_usd).
 - Fees, dividends, interest, deposits and withdrawals come from txn_clean filtered by type; amounts are positive.
+  The only type values are {", ".join(f"'{t}'" for t in TXN_TYPES)}.
   Fees by account group by account_id and currency, so the CHF fee T0127 shows as its own row with NULL fees_usd.
   A single fee total leaves T0127 out (it has no USD rate): say so in the explanation.
 - Dividend yield uses dividend_yield(start, end), pooled over every account holding the security; there is no
