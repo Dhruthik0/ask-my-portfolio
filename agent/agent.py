@@ -41,7 +41,8 @@ TXN_TYPES = [t for (t,) in CON.execute("SELECT DISTINCT type FROM txn_clean ORDE
 OBJECTS = [
     ("accounts", "accounts", "one row per account"),
     ("securities", "securities", "one row per security"),
-    ("fx_rates", "fx_rates", "rate_to_usd = USD value of one unit of currency, per business day: the EURUSD or GBPUSD quote, so never invert it"),
+    ("fx_rates", "fx_rates", "rate_to_usd = USD per one unit of the currency on each business day: the EURUSD or GBPUSD quote, "
+     "reported as it is; to turn USD into EUR or GBP, divide by rate_to_usd"),
     ("prices_clean", "prices_clean", "closing price per security and business day, in the security's currency (GB1 already converted from pence)"),
     ("txn_clean", "txn_clean", "every transaction; amount is positive, type gives the direction; amount_usd at the transaction-date rate, NULL when convertible is false (the CHF fee T0127)"),
     ("lots", "lots", "one row per BUY or SELL with running units, cost and average cost"),
@@ -49,6 +50,8 @@ OBJECTS = [
      "on a USD cost basis (each buy at its own date's rate); gain_usd_at_sale_fx = gain x the sale-date rate"),
     ("positions_daily", "positions_daily", "units and USD value of every held position on every business day"),
     ("coverage", "coverage", "first and last date with data"),
+    ("fx_on(d)", "fx_on(DATE '2026-05-31')", "rate per currency on d, or on the last business day before it (weekends, holidays)"),
+    ("price_on(d)", "price_on(DATE '2026-05-31')", "closing price per security on d, or on the last business day before it, in the security's currency"),
     ("holdings(d)", "holdings(DATE '2026-06-30')", "positions held at the close of date d; value, cost and unrealized_gain in the security's currency; "
      "value_usd at the rate of d; cost_usd at each buy's own rate; unrealized_gain_usd = value_usd - cost_usd"),
     ("cash(d)", "cash(DATE '2026-06-30')", "cash per account at the close of d, in the account's currency and in USD"),
@@ -129,7 +132,8 @@ RULES
 - A value on a date outside {FIRST_DATE} to {LAST_DATE} cannot be answered. A period that runs past {LAST_DATE} is measured to
   {LAST_DATE}: select period_end so the end used is shown. A period starting before 2026-01-01 cannot be answered.
 - Use the question's own dates. A period from January 1 starts at DATE '2026-01-01', which is valid (accounts were
-  empty before {FIRST_DATE}): do not move it to {FIRST_DATE}, and do not move any date to a business day.
+  empty before {FIRST_DATE}): do not move it to {FIRST_DATE}. prices_clean and fx_rates hold business days only, so
+  for a price or rate on a date use price_on(d) or fx_on(d), which take the last business day on or before d.
 - "My portfolio", "total" and "all accounts" mean all four accounts unless an account or owner is named.
 - A named owner's figure is one combined number for all of that owner's accounts: sum over their accounts (txn_clean
   has no owner column, so join accounts), and for a return read the modified_dietz row with scope = the owner's name.
@@ -138,7 +142,8 @@ RULES
 - Equity share = equity value / (securities + cash) x 100 from breakdown(d), as equity_share_pct. Also select the share of
   securities only (equity / (equity + bond) x 100) as equity_share_of_securities_pct.
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
-  is: never add, average or recompute returns or their parts.
+  is: never add, average or recompute return_pct across rows or from its parts. The dollar gain over the period is
+  v_end_usd - v_start_usd - net_flow_usd from the same row.
 - Realized gains come from realized_gains: answer with gain_usd and also select gain_usd_at_sale_fx, so both readings show.
   Unrealized gains come from holdings(d) (unrealized_gain_usd).
 - Fees, dividends, interest, deposits and withdrawals come from txn_clean filtered by type; amounts are positive.
@@ -148,6 +153,8 @@ RULES
 - Dividend yield uses dividend_yield(start, end), pooled over every account holding the security; there is no
   per-account yield, so use cannot_answer for one. "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
 - Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
+  Sum local-currency amounts per currency (GROUP BY currency): never add amounts in different currencies (T0127 is a
+  CHF fee in ACC-3, a EUR account).
 - For a single total ("all", "total", one account's figure), return one row with no GROUP BY.
   Return one row per account, owner, security or sale only when the question asks "by", "each" or "which",
   and then select that id column (account_id, owner, security_id, txn_id or scope) next to the answer.
@@ -166,7 +173,7 @@ SYSTEM_PROMPT = _build_prompt()
 
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 # A string literal (group 1) or a comment. Checks read the SQL without comments, and the code checks without literals.
-SQL_PARTS = re.compile(r"('(?:[^']|'')*')|--[^\n]*|/\*.*?\*/", re.S)
+SQL_PARTS = re.compile(r"('(?:[^']|'')*')|(\"(?:[^\"]|\"\")*\")|--[^\n]*|/\*.*?\*/", re.S)  # group 2: a "quoted name"
 DATE_LITERAL = re.compile(r"'(\d{4}-\d{2}-\d{2})'")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
@@ -185,15 +192,17 @@ DATA_READ = re.compile(r'\b(?:from|join)\s+(?:"?main"?\.)?"?(?:'
                        + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
                        + r")\b|\bdata_(?:first|last)\s*\(", re.I)
 # Lists, structs, maps, unions, blobs and bit strings can be huge, and are converted whole when fetched.
-NESTED = re.compile(r"\]$|^(?:STRUCT|MAP|UNION)\(|^(?:BLOB|BIT)$")
+NESTED = re.compile(r"\]$|^(?:STRUCT|MAP|UNION)\(|^(?:BLOB|BIT|VARIANT)$")
+# An FX rate under another name: eur_usd, gbpusd.
+FX_PAIR = re.compile(r"(?:usd|eur|gbp|chf)_?(?:usd|eur|gbp|chf)")
 
 
 def without_comments(sql):
-    return SQL_PARTS.sub(lambda m: m.group(1) or " ", sql)
+    return SQL_PARTS.sub(lambda m: m.group(1) or m.group(2) or " ", sql)
 
 
 def code_only(sql):
-    return SQL_PARTS.sub(lambda m: "''" if m.group(1) else " ", sql)
+    return SQL_PARTS.sub(lambda m: "''" if m.group(1) else m.group(2) or " ", sql)
 
 
 def parse_reply(text):
@@ -234,7 +243,7 @@ def json_safe(value):
         return value
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
-    return str(value)
+    return json_safe(str(value))  # intervals, UUIDs and the like, cut like any text
 
 
 def run_sql(sql):
@@ -263,7 +272,7 @@ def format_value(value, column):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
     name = column.lower()
-    if "rate" in name and not name.endswith("_pct"):  # an FX rate such as EURUSD 1.0632, not an amount
+    if ("rate" in name and not name.endswith("_pct")) or FX_PAIR.fullmatch(name):  # an FX rate such as EURUSD 1.0632, not an amount
         return f"{value:,.4f}"
     text = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
     if column.lower().endswith("_usd"):
@@ -292,6 +301,8 @@ def row_labels(columns, rows, i):
         texts = [v for j, v in cells if isinstance(v, str) and not ISO_DATE.match(v)]
         figures = [] if single else [format_value(v, columns[j]) for j, v in cells][:1]
         labels.append(" ".join(ids or texts or figures))
+    if not single and len(set(labels)) < len(labels):  # two levels (owner and quarter): name every column that varies
+        labels = [" ".join(format_value(row[j], columns[j]) for j in keep if row[j] is not None) for row in rows]
     return labels
 
 

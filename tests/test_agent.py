@@ -34,7 +34,8 @@ def test_three_failures_is_error_not_refusal(monkeypatch):
     assert r["error"] and not r["refused"] and r["answer"] is None
 
 
-@pytest.mark.parametrize("sql", ["DROP TABLE lots", "SELECT 1; SELECT 2", "COPY lots TO 'x.csv'", "  delete from lots",
+@pytest.mark.parametrize("sql", ["DROP TABLE lots", "SELECT 1; SELECT 2", "SELECT * FROM accounts; SELECT * FROM accounts",
+                                 "COPY lots TO 'x.csv'", "  delete from lots",
                                  "WITH x AS (SELECT 1) DELETE FROM lots", "EXPLAIN SELECT 1", "CALL pragma_version()", "", "-- only a comment"])
 def test_check_sql_rejects(sql):   # Review Focus 3
     with pytest.raises(ValueError): check_sql(sql)
@@ -98,10 +99,11 @@ def test_comments_and_a_trailing_semicolon_are_accepted():
     assert agent.run_sql(check_sql("-- total\n/* x */ SELECT count(*) AS a FROM accounts; -- done"))[1] == [[4]]
 
 
-@pytest.mark.parametrize("sql", ["SELECT current_date", "SELECT * FROM account_value(today())", "SELECT now()",
-                                 "SELECT current_localtimestamp()", "SELECT current_localtime()"])
-def test_clock_functions_are_rejected(sql):
-    with pytest.raises(ValueError): check_sql(sql)
+@pytest.mark.parametrize("sql", ["SELECT current_date AS d FROM accounts", "SELECT * FROM account_value(today())",
+                                 "SELECT now() AS t FROM accounts", "SELECT current_localtimestamp() AS t FROM accounts",
+                                 "SELECT current_localtime() AS t FROM accounts"])
+def test_clock_functions_are_rejected(sql):  # each reads the data, so only the clock check can reject it
+    with pytest.raises(ValueError, match="current date"): check_sql(sql)
 
 
 def test_cells_are_json_safe_and_column_match_ignores_case(monkeypatch):
@@ -292,10 +294,10 @@ def test_rows_are_capped_at_200():
 def test_prompt_rules_from_the_held_out_check():  # each wording below was missed by a model on a new question
     p = agent.SYSTEM_PROMPT
     assert "'DIVIDEND'" in p and "'INTEREST'" in p            # a model guessed type = 'DIV' and got nothing
-    assert "never invert" in p                                  # "EURUSD" answered as 1 / rate_to_usd
+    assert "EURUSD or GBPUSD quote, reported as it is" in p    # "EURUSD" answered as 1 / rate_to_usd
     assert "do not move it to 2026-01-02" in p                  # "from January 1" run from the first data day
     assert "scope = the owner's name" in p                      # an owner's combined return added up by hand
-    assert "never add, average or recompute" in p
+    assert "never add, average or recompute return_pct" in p
 
 
 # --- findings from review round 3 ---
@@ -341,3 +343,63 @@ def test_a_comment_does_not_count_as_reading_the_data(sql):
                                  "SELECT count(*) AS n FROM /* all */ accounts", "SELECT count(*) AS n FROM accounts -- as of now (latest day)"])
 def test_quoted_names_and_comments_are_accepted(sql):  # each cost a retry
     assert check_sql(sql)
+
+
+def test_one_statement_check_rejects_two_reads():  # (review 4) both statements read the data
+    with pytest.raises(ValueError, match="exactly one"): check_sql("SELECT * FROM accounts; SELECT * FROM accounts")
+
+
+# --- findings from review round 4 ---
+def test_prompt_rules_from_review_4():
+    p = agent.SYSTEM_PROMPT
+    assert "fx_on(d)" in p and "price_on(d)" in p                    # a rate on Sunday 2026-05-31 found no row
+    assert "never add amounts in different currencies" in p          # ACC-3's fees in euros included the CHF fee
+    assert "divide by rate_to_usd" in p and "never invert" not in p  # ACC-1 in euros is USD / rate
+    assert "v_end_usd - v_start_usd - net_flow_usd" in p              # the dollar gain was forbidden
+
+
+def test_rate_on_a_weekend_uses_the_last_business_day(monkeypatch):
+    fake(monkeypatch, '{"sql": "SELECT rate FROM fx_on(DATE \'2026-05-31\') WHERE currency = \'EUR\'", "answer_column": "rate", "explanation": "x"}')
+    assert ask("q")["answer"] == "1.0660"
+
+
+def test_two_level_breakdown_keeps_both_names(monkeypatch):  # "Mei Lin: 4.44%; ...; Mei Lin: 8.57%" lost the quarter
+    fake(monkeypatch, '{"sql": "SELECT scope, return_pct, period_end FROM (SELECT * FROM modified_dietz(DATE \'2026-01-01\', DATE \'2026-03-31\') '
+                      'UNION ALL SELECT * FROM modified_dietz(DATE \'2026-04-01\', DATE \'2026-06-30\')) WHERE scope IN (\'Mei Lin\', \'Tomas Novak\') '
+                      'ORDER BY period_end, scope", "answer_column": "return_pct", "explanation": "x"}')
+    assert ask("q")["answer"] == ("Mei Lin 2026-03-31: 4.44%; Tomas Novak 2026-03-31: 5.81%; "
+                                  "Mei Lin 2026-06-30: 8.57%; Tomas Novak 2026-06-30: -3.24%")
+
+
+def test_owner_by_asset_class_keeps_the_owner(monkeypatch):  # "bond: 124,731.20 USD; ... bond: 50,641.06 USD"
+    fake(monkeypatch, '{"sql": "SELECT owner, asset_class, sum(value_usd) AS value_usd FROM breakdown(DATE \'2026-06-30\') '
+                      'GROUP BY owner, asset_class ORDER BY owner, asset_class", "answer_column": "value_usd", "explanation": "x"}')
+    assert ask("q")["answer"].startswith("Mei Lin bond: ")
+
+
+def test_a_rate_named_eur_usd_shows_four_decimals(monkeypatch):  # a real model aliased rate_to_usd as eur_usd
+    fake(monkeypatch, '{"sql": "SELECT rate_to_usd AS eur_usd FROM fx_rates WHERE currency = \'EUR\' AND date = DATE \'2026-06-30\'", '
+                      '"answer_column": "eur_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "1.0632"
+
+
+def test_nested_columns_are_refused_before_any_fetch(monkeypatch):  # a check after fetchmany would convert 5M items first
+    class Spy:
+        def __init__(self, cursor): self.cursor, self.fetched = cursor, False
+        def __getattr__(self, name): return getattr(self.cursor, name)
+        def fetchmany(self, n): self.fetched = True; return self.cursor.fetchmany(n)
+    spy = Spy(agent.CON.cursor())
+    monkeypatch.setattr(agent, "CON", type("Con", (), {"cursor": lambda self: spy})())
+    with pytest.raises(ValueError, match="plain values"): agent.run_sql("SELECT range(3) AS r FROM coverage")
+    assert not spy.fetched
+
+
+def test_variant_columns_are_refused_and_odd_values_are_cut():  # range(5000000)::VARIANT went out as a 44 MB cell
+    with pytest.raises(ValueError, match="plain values"): agent.run_sql("SELECT range(3)::VARIANT AS v FROM coverage")
+    big = type("Big", (), {"__str__": lambda self: "x" * 5000})()
+    assert len(agent.json_safe(big)) <= agent.MAX_TEXT + 1
+
+
+def test_an_apostrophe_in_a_quoted_name_is_not_a_string():  # cost a retry with the wrong message
+    assert check_sql('SELECT sum(total_usd) AS "Tomas Novak\'s total_usd" FROM account_value(DATE \'2026-09-30\') '
+                     "WHERE owner = 'Tomas Novak'")
