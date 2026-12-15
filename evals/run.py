@@ -12,7 +12,7 @@ from datetime import date
 from pathlib import Path
 
 from agent.agent import ask
-from agent.llm import CONFIGS, available
+from agent.llm import CONFIGS, PROVIDER_ERRORS, available
 
 HERE = Path(__file__).resolve().parent
 RESULTS_JSON = HERE / "results.json"
@@ -20,10 +20,11 @@ RESULTS_MD = HERE / "RESULTS.md"
 
 
 def matches(got, want):
-    """Within 0.01, or within 0.1% of the expected value."""
+    """Within 0.01: a cent, or 0.01 percentage points. Both sides compute from the same data, so a right answer
+    differs by rounding at most, while the wrong day or period differs by far more (Monday's value for Sunday's: 64.82)."""
     if isinstance(got, bool) or not isinstance(got, (int, float)):
         return False
-    return abs(got - want) <= 0.01 or abs(got - want) <= abs(want) * 0.001
+    return abs(got - want) <= 0.01
 
 
 def score(kind, expected, result):
@@ -48,8 +49,11 @@ def run_one(question, expected, config):
               "cost_usd": None, "attempts": 0}
     try:
         result = ask(question["question"], config)
-    except Exception as e:  # rate limit, quota, network: keep going with the next question
+    except PROVIDER_ERRORS as e:  # rate limit, quota, network: keep going with the next question
         record["error"] = f"provider: {type(e).__name__}: {e}"[:300]
+        return record
+    except Exception as e:  # a bug in the agent: also recorded, and counted as an agent error
+        record["error"] = f"agent: {type(e).__name__}: {e}"[:300]
         return record
     for key in ("answer", "refused", "reason", "error", "sql", "latency_ms", "tokens_in", "tokens_out", "cost_usd", "attempts"):
         record[key] = result.get(key)
@@ -60,7 +64,8 @@ def run_one(question, expected, config):
 def summarize(config, records, questions):
     by_id = {q["id"]: q for q in questions}
     latencies = [r["latency_ms"] for r in records if r["latency_ms"] is not None]
-    costs = [r["cost_usd"] for r in records if r["cost_usd"] is not None]
+    answered = [r for r in records if r.get("attempts")]  # reached the model; provider failures did not
+    costs = [r["cost_usd"] for r in answered if r["cost_usd"] is not None]
     groups = {}
     for r in records:
         g = groups.setdefault(by_id[r["id"]]["group"], [0, 0])
@@ -76,10 +81,17 @@ def summarize(config, records, questions):
         "groups": groups,
         "median_ms": statistics.median(latencies) if latencies else None,
         "max_ms": max(latencies) if latencies else None,
-        "mean_tokens_in": sum(r["tokens_in"] or 0 for r in records) / n if n else 0,
-        "mean_tokens_out": sum(r["tokens_out"] or 0 for r in records) / n if n else 0,
-        "cost_per_question": sum(costs) / n if costs else None,
+        "mean_tokens_in": sum(r["tokens_in"] or 0 for r in answered) / len(answered) if answered else 0,
+        "mean_tokens_out": sum(r["tokens_out"] or 0 for r in answered) / len(answered) if answered else 0,
+        "cost_per_question": sum(costs) / len(answered) if costs else None,
     }
+
+
+def merge_records(saved_entry, model, records, questions):
+    """New answers replace old ones by question id, so a partial rerun keeps the rest; a different model starts over."""
+    old = {r["id"]: r for r in (saved_entry or {}).get("records", [])} if (saved_entry or {}).get("model") == model else {}
+    old.update({r["id"]: r for r in records})
+    return [old[q["id"]] for q in questions if q["id"] in old]
 
 
 def cell_text(r):
@@ -152,9 +164,10 @@ def main():
             r = run_one(q, expected[q["id"]], c)
             records.append(r)
             print(f"[{c}] {n:2}/{len(questions[: args.limit])} {q['id']:3} {'✓' if r['correct'] else '✗'}  {cell_text(r)[:90]}")
-        saved[c] = {"model": model, "date": date.today().isoformat(), "records": records}
+        saved[c] = {"model": model, "date": date.today().isoformat(),
+                    "records": merge_records(saved.get(c), model, records, questions)}
         RESULTS_JSON.write_text(json.dumps(saved, indent=2) + "\n")
-        s = summarize(c, records, questions)
+        s = summarize(c, saved[c]["records"], questions)
         print(f"[{c}] {s['correct']}/{s['total']} correct\n")
     write_markdown(saved, questions)
     print(f"wrote {RESULTS_MD}")
