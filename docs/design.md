@@ -105,9 +105,13 @@ Built once at startup into a DuckDB file, then opened read-only for the agent.
 | `modified_dietz(start, end)` | Return per account, per owner, and for all accounts together. |
 | `realized_gains` | One row per sale: proceeds, average cost, gain, in local currency and USD. |
 | `positions_daily` | Per account, security and business day: units held and value in USD. |
+| `dividend_yield(start, end)` | Per security: dividends received, average daily value held, and the yield. |
 
 Rules the views follow:
 
+- **The raw `prices` and `transactions` tables are renamed `raw_prices` and `raw_transactions`** after
+  loading. SQL that reaches for the uncleaned data by its obvious name fails instead of silently
+  returning pence prices.
 - **Price and FX on a date** use the last row on or before that date, so weekend dates work.
 - **Values** convert at the FX rate of the valuation date. **Transactions** convert at the FX rate
   of the transaction date.
@@ -119,7 +123,7 @@ Rules the views follow:
 
 - One LLM call per question, plus a retry if the SQL fails. Temperature 0.
 - The prompt holds the view schemas, the rules in section 6, and the data coverage dates. It never
-  holds data rows.
+  holds data rows. Its worked examples never reuse an eval question, so the eval is not leaked.
 - The model returns JSON only. `answer_column` names the column holding the headline number.
 - **The answer shown to the user is built by code** from the result rows: the value in
   `answer_column`, formatted, plus the model's one-line explanation of the method.
@@ -133,7 +137,8 @@ Rules the views follow:
 1. The model returns `cannot_answer` with a reason when the question is outside the data: dates
    outside 2026-01-02 to 2026-11-30, securities or currencies not in the data, anything needing
    outside facts such as a benchmark or tax rules.
-2. If the SQL returns no rows or a NULL answer, code replies "the data can't answer this".
+2. If the SQL returns no rows, or a NULL answer in every row, code replies "the data can't answer
+   this". A NULL in only some rows is shown as `n/a` (the unconverted CHF fee).
 
 **SQL safety** (the SQL comes from a model, so it is untrusted input)
 

@@ -10,6 +10,14 @@
 
 **Spec:** `docs/design.md` (design) and `docs/brief.md` (Atrean's brief). Read both first.
 
+## Status (handoff, 2026-12-15)
+
+- **Tasks 1 and 2 are complete and committed on `main`.** `make test` passes 15 tests. Do not redo them. **Resume at Task 3.**
+- The progress ledger is `.superpowers/sdd/plan/progress.md` (git-ignored). It records the two finished tasks and one ruling.
+- `.venv` exists; `make setup` recreates it. No API keys are present yet: the user adds them before Task 3 Step 7.
+- Built beyond the Interfaces listed in Tasks 1–2: helper macros `fx_on(d)` → `(currency, rate)` and `price_on(d)` → `(security_id, price)`; `db.average_cost_lots(trades)`; `db.build(db_path, data_dir=<repo>/data)`.
+- This plan was reviewed after Tasks 1–2 were built. Changes from that review are marked **(review)**.
+
 ## Global Constraints
 
 - All arithmetic in SQL or Python. No model-written text may carry a computed figure.
@@ -35,7 +43,7 @@
 
 ---
 
-### Task 1: Repo, cleaned data, holdings and values
+### Task 1: Repo, cleaned data, holdings and values (DONE)
 
 **Files:**
 - Create: `.gitignore`, `requirements.txt`, `Makefile`, `data/*.csv`, `agent/__init__.py`, `agent/db.py`, `agent/views.sql`
@@ -91,7 +99,9 @@ def test_breakdown(con):
     assert got == {"equity": pytest.approx(674864.87, abs=0.02), "bond": pytest.approx(175372.26, abs=0.02), "cash": pytest.approx(42569.52, abs=0.02)}
 
 def test_weekend_uses_friday(con):   # Review Focus 1
-    assert q(con, "SELECT * FROM account_value(DATE '2026-09-27') ORDER BY 1") == q(con, "SELECT * FROM account_value(DATE '2026-09-25') ORDER BY 1")
+    sunday = q(con, "SELECT account_id, total_usd FROM account_value(DATE '2026-09-27') ORDER BY 1")
+    friday = q(con, "SELECT account_id, total_usd FROM account_value(DATE '2026-09-25') ORDER BY 1")
+    assert len(sunday) == 4 and sunday == [(a, A(v)) for a, v in friday]   # within 0.01: float sums are not order-stable
 
 def test_unrealized_is_value_minus_cost(con):
     assert q(con, "SELECT count(*) FROM holdings(DATE '2026-11-30') WHERE abs(unrealized_gain - (value - cost)) > 0.01") == [(0,)]
@@ -109,7 +119,7 @@ def test_connection_is_locked_down(con):
 
 - [ ] **Step 6: Commit** `git add -A && git commit -m "Data layer: cleaned views, holdings, cash, account values"`.
 
-### Task 2: Returns, realized gains, daily positions
+### Task 2: Returns, realized gains, daily positions (DONE)
 
 **Files:**
 - Modify: `agent/views.sql`
@@ -162,11 +172,14 @@ def test_fees_usd_by_account(con):
 
 **Files:**
 - Create: `.env.example`, `agent/llm.py`, `agent/agent.py`
-- Test: `tests/test_agent.py`
+- Modify **(review)**: `agent/db.py`, `agent/views.sql`
+- Test: `tests/test_agent.py`, `tests/test_db.py`, `tests/test_returns.py`
 
 **Interfaces:**
 - Consumes: `db.connect`, every view and macro above.
 - Produces:
+  - **(review)** Raw tables `prices` and `transactions` are renamed `raw_prices` and `raw_transactions` after loading, so SQL that reads the uncleaned data by its obvious name fails loudly instead of returning pence prices. `accounts`, `securities` and `fx_rates` keep their names.
+  - **(review)** `dividend_yield(period_start, period_end)` → `(security_id, name, asset_class, dividends_usd, avg_value_usd, yield_pct)`: one row per security held on at least one business day in the period. `dividends_usd` = DIVIDEND rows in the period at the pay-date rate (0 if none). `avg_value_usd` = the mean, over business days in the period on which it was held, of that day's `positions_daily.value_usd` summed over accounts. `yield_pct = dividends_usd / avg_value_usd × 100`. Not annualized.
   - `llm.CONFIGS: dict[str, dict]` with keys `gemini`, `groq`, `openrouter`; each `{base_url, key_env, model_env, price_in, price_out}` (prices in USD per million tokens, or `None`).
   - `llm.available() -> list[str]`: configs whose key and model env vars are set.
   - `llm.complete(config: str, messages: list[dict]) -> dict` → `{text, tokens_in, tokens_out, cost_usd}`; temperature 0; client `max_retries=5`; `cost_usd` is `None` when a price is `None`.
@@ -180,20 +193,47 @@ def test_fees_usd_by_account(con):
 - Model contract: reply is JSON `{"sql", "answer_column", "explanation"}` or `{"cannot_answer": "<reason>"}`.
 - At most 3 model calls. A parse failure, a `check_sql` failure, a DuckDB error, or an `answer_column` missing from the result columns sends the error text back and retries. After the third failure: `error` set, `refused` false, `answer` None.
 - `cannot_answer` → `refused` true, `reason` = model text.
-- No rows, or NULL in `answer_column` of the first row → `refused` true, `reason` = `"The data can't answer this."`
-- `answer` is built by code: one row → the formatted value; several rows → `"<first column>: <value>"` joined by `"; "` (first 10 rows). Numbers use thousands separators and 2 decimals; suffix `" USD"` if the column ends `_usd`, `"%"` if it ends `_pct`.
-- `explanation` check: remove ISO dates, `Q1`–`Q4`, four-digit years, `ACC-n` and security ids; if any digit is left, replace the explanation with `"Computed by the SQL shown below."`
+- No rows, or NULL in `answer_column` of **every** row **(review)** → `refused` true, `reason` = `"The data can't answer this."` A NULL in only some rows is not a refusal: the fee answer has one such row for the unconverted CHF fee.
+- `answer` is built by code: one row → the formatted value; several rows → `"<first column>: <value>"` joined by `"; "` (first 10 rows). Numbers use thousands separators and 2 decimals; suffix `" USD"` if the column ends `_usd`, `"%"` if it ends `_pct`. A NULL value renders as `n/a` **(review)**.
+- `explanation` check: remove ISO dates, `Q1`–`Q4`, four-digit years, `ACC-n`, security ids and transaction ids such as `T0092`; if any digit is left, replace the explanation with `"Computed by the SQL shown below."`
 - Every non-refused answer gets `" (Data covers 2026-01-02 to 2026-11-30.)"` appended to `explanation`.
 - `check_sql`: strip one trailing `;`; reject any other `;`; must start with `SELECT` or `WITH` (case-insensitive).
 - Execution: one module-level connection from `db.connect()`, created on first use; a new cursor per call, `fetchmany(200)`, and a 10-second `threading.Timer` that calls `interrupt()`.
 - `columns` and `rows` are empty lists, and `sql` is the last SQL tried or `None`, whenever no query succeeded.
 - `SYSTEM_PROMPT` holds: the object names and columns from Tasks 1–2; the rules in design §6 (headline value is `total_usd`; equity share includes cash; "2026" means through 2026-11-30; "my portfolio" means all accounts; "last quarter" means Q3 2026; `_pct` columns rounded to 2 decimals; "the bond fund" means both USBF and EUBF; show the unconverted CHF fee as its own row in fee answers; dividend yield as defined in §6); when to return `cannot_answer`; the JSON contract; and `EXAMPLES`. It holds no data rows.
+- **(review)** `SYSTEM_PROMPT` also states: only the listed objects exist (`accounts`, `securities`, `fx_rates`, `prices_clean`, `txn_clean`, `lots`, `realized_gains`, `positions_daily`, and the macros including `dividend_yield`); dates are passed as `DATE 'YYYY-MM-DD'`; always select the id column (`account_id`, `security_id`, `txn_id`) alongside the answer; amounts are reported in USD unless the question asks for the account's own currency; value questions select `securities_usd`, `cash_usd` and `total_usd` together; the equity-share answer also selects the share of securities only.
+- **(review)** `EXAMPLES` must not reuse any of the 25 eval questions or their dates: that would leak answers into the eval. Use other dates and scopes (for example a value on 2026-03-31, fees in Q2, a return for August, a refusal about 2024).
+- **(review)** `agent.py` imports the model call as `from agent.llm import complete` and calls it by that name, so tests can replace it. `llm.py` creates clients on first use, so importing it needs no key and no network.
+
+- [ ] **Step 0 (review): Harden the data layer, tests first.** Add to `tests/test_db.py` and `tests/test_returns.py`, watch them fail, then rename the two raw tables in `db.build` (and their references in `views.sql`) and add the `dividend_yield` macro. Both yield figures were computed two independent ways on 2026-12-15.
+
+```python
+def test_raw_tables_are_hidden(con):
+    for name in ("prices", "transactions"):
+        with pytest.raises(Exception): con.execute(f"SELECT * FROM {name} LIMIT 1")
+    assert q(con, "SELECT count(*) FROM prices_clean") == [(2370,)] and q(con, "SELECT count(*) FROM txn_clean") == [(142,)]
+
+def test_dividend_yield_2026(con):
+    got = {s: (d, y) for s, d, y in q(con, "SELECT security_id, dividends_usd, yield_pct FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30')")}
+    assert got["USBF"] == (A(2958.15), A(2.7728)) and got["EUBF"] == (A(1411.98), A(3.2094))
+
+def test_dividend_yield_outside_the_data_is_empty(con):
+    assert q(con, "SELECT * FROM dividend_yield(DATE '2025-01-01', DATE '2025-12-31')") == []
+```
 
 - [ ] **Step 1: Keys (user action).** The user creates free keys for Gemini, Groq and OpenRouter and fills `.env` from `.env.example` (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL`, `DEFAULT_CONFIG=gemini`).
 
-- [ ] **Step 2: Write the failing tests** in `tests/test_agent.py`. A helper `fake(monkeypatch, *replies)` patches `agent.agent.complete` to return each reply in turn with zero tokens.
+- [ ] **Step 2: Write the failing tests** in `tests/test_agent.py`. The helper `fake` makes the model return each reply in turn with no network call.
 
 ```python
+import pytest
+from agent import agent
+from agent.agent import EXAMPLES, ask, check_sql
+
+def fake(monkeypatch, *replies):
+    queue = list(replies)
+    monkeypatch.setattr(agent, "complete", lambda config, messages: {"text": queue.pop(0), "tokens_in": 0, "tokens_out": 0, "cost_usd": None})
+
 GOOD = '{"sql": "SELECT sum(total_usd) AS total_usd FROM account_value(DATE \'2026-09-30\')", "answer_column": "total_usd", "explanation": "Sum of securities and cash across all accounts."}'
 
 def test_happy_path(monkeypatch):
@@ -249,12 +289,16 @@ def test_multi_row_answer(monkeypatch):
 def test_prompt_examples_run(con):
     for ex in EXAMPLES:
         if "sql" in ex: assert ex["answer_column"] in [d[0] for d in con.execute(check_sql(ex["sql"])).description]
+
+def test_some_null_answers_are_not_a_refusal(monkeypatch):   # (review) the CHF fee row
+    fake(monkeypatch, '{"sql": "SELECT txn_id, amount_usd AS fee_usd FROM txn_clean WHERE txn_id IN (\'T0127\', \'T0124\') ORDER BY txn_id DESC", "answer_column": "fee_usd", "explanation": "x"}')
+    r = ask("q"); assert not r["refused"] and r["answer"].startswith("T0127: n/a; T0124: ")
 ```
 
 - [ ] **Step 3: Run** `pytest tests/test_agent.py -q`. Expected: fail (no `agent.agent`).
 - [ ] **Step 4: Implement** `agent/llm.py` and `agent/agent.py`. One `openai.OpenAI(base_url=..., api_key=...)` client per config. Starting base URLs, to be confirmed against each provider's docs in Step 6: Groq `https://api.groq.com/openai/v1`, OpenRouter `https://openrouter.ai/api/v1`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai/`. `EXAMPLES` has at least: a single value, a by-account answer, a Modified Dietz answer, and one `cannot_answer`.
 - [ ] **Step 5: Run** `pytest -q`. Expected: all pass, with no network use.
-- [ ] **Step 6: Pick models.** Run `python -m agent.llm`. From the printed lists choose one Gemini model, one open-source model on Groq, and one different open-source model on OpenRouter; write them to `.env` and `.env.example`. Look up each provider's published paid price for the chosen model and set `price_in` / `price_out`, or `None` if there is none. Record the source URLs in a comment.
+- [ ] **Step 6: Pick models.** Run `python -m agent.llm`. From the printed lists choose one Gemini model, one open-source model on Groq, and one different open-source model on OpenRouter. **(review)** Check each model's free-tier limits first: one eval run sends 25 to 75 requests per config, so pick models whose daily request limit covers at least two full runs. Then write them to `.env` and `.env.example`. Look up each provider's published paid price for the chosen model and set `price_in` / `price_out`, or `None` if there is none. Record the source URLs in a comment.
 - [ ] **Step 7: Live check.** For each available config, run `ask` on brief question 1. Expected: `1,011,411.53 USD` or a clear error to investigate.
 - [ ] **Step 8: Commit** `git add -A && git commit -m "Agent: LLM client, SQL guard, answer built from rows"`.
 
@@ -303,7 +347,7 @@ def test_prompt_examples_run(con):
 | u4 | refuse | How much capital gains tax is owed on the 2026 sales? |
 | a1 | map | What was the bond fund's dividend yield in 2026? |
 
-Reference values to compare `expected.json` against once it exists: r1 1011411.53; r2 `ACC-3`; r3 ACC-1 363.23, ACC-2 371.25, ACC-3 334.71, ACC-4 317.54; r4 13737.81; r5 75.59; t1 −4.05; g3 `T0092`. A mismatch is investigated by hand, not patched.
+Reference values to compare `expected.json` against once it exists: r1 1011411.53; r2 `ACC-3`; r3 ACC-1 363.23, ACC-2 371.25, ACC-3 334.71, ACC-4 317.54; r4 13737.81; r5 75.59; t1 −4.05; g3 `T0092`; a1 USBF 2.77, EUBF 3.21. Seen from the views only, not yet cross-checked: t3 2.67. A mismatch is investigated by hand, not patched. **(review)** `expected.py` follows the definitions in design §6 exactly, including the start value of 0 for a period starting 2026-01-01 and the dividend-yield definition.
 
 **Scoring rules for `score`:**
 - `refuse`: `result["refused"]` is true.
@@ -337,6 +381,10 @@ def test_25_questions_all_have_expected():
     assert all((exp[x["id"]] is None) == (x["type"] == "refuse") for x in qs)
 def test_expected_is_independent_of_agent():
     src = open("evals/expected.py").read(); assert "import agent" not in src and "from agent" not in src and "duckdb" not in src
+def test_prompt_examples_do_not_leak_eval_questions():   # (review)
+    from agent.agent import EXAMPLES
+    asked = {x["question"].lower() for x in json.load(open("evals/questions.json"))}
+    assert not asked & {e["question"].lower() for e in EXAMPLES}
 ```
 
 - [ ] **Step 2: Run** `pytest tests/test_evals.py -q`. Expected: fail.
@@ -361,7 +409,20 @@ def test_expected_is_independent_of_agent():
   - `GET /configs` → `{configs: [...], default: str}`.
   - The database is built once per process by the first `db.connect()`; `api.py` triggers it at startup so the first question is not slow.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_api.py` with `fastapi.testclient.TestClient` and `agent.ask` monkeypatched:
+**Rules (review):**
+- `api.py` imports `from agent.agent import ask` and calls `ask(question, config)`, so tests can replace `api.ask`.
+- The question is stripped of surrounding whitespace before the length check (pydantic `StringConstraints(strip_whitespace=True, min_length=1, max_length=500)`).
+- A `config` that is given but not in `llm.available()` → 400. A missing `config` is passed to `ask` as `None`. If no key is configured at all, the provider call fails and the reply is 502 with a message naming the missing key.
+
+- [ ] **Step 1: Write the failing tests** in `tests/test_api.py` with `agent.ask` monkeypatched and this fixture:
+
+```python
+@pytest.fixture
+def client():
+    import api
+    return TestClient(api.app)
+```
+
 
 ```python
 def test_ask_ok(client, monkeypatch):
