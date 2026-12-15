@@ -68,7 +68,7 @@ def test_tokens_and_cost_average_over_answered_questions():  # (review) provider
 
 
 def test_partial_rerun_keeps_the_other_answers():  # (review) --limit 2 wiped the other 26
-    old = {"model": "m", "prompt": "p", "records": [{"id": "r1", "v": 1}, {"id": "r2", "v": 1}]}
+    old = {"model": "m", "stamp": "p", "records": [{"id": "r1", "v": 1}, {"id": "r2", "v": 1}]}
     assert [r["v"] for r in merge_records(old, "m", "p", [{"id": "r1", "v": 2}], QS)] == [2, 1]
     assert merge_records(old, "another model", "p", [{"id": "r1", "v": 2}], QS) == [{"id": "r1", "v": 2}]
     assert merge_records(old, "m", "a changed prompt", [{"id": "r1", "v": 2}], QS) == [{"id": "r1", "v": 2}]
@@ -93,3 +93,52 @@ def test_run_one_keeps_the_rows_for_rescoring(monkeypatch):
                                                        "rows": [[1.0]], "answer_column": "v", "attempts": 1})
     rec = run_one({"id": "r1", "question": "x", "type": "number"}, 1.0, "gemini")
     assert rec["correct"] and rec["rows"] == [[1.0]] and rec["columns"] == ["v"] and rec["answer_column"] == "v"
+
+
+# --- findings from review round 3 ---
+def test_results_md_leaves_out_answers_from_other_code(tmp_path, monkeypatch):  # a stale 28/28 sat beside a fresh run
+    monkeypatch.setattr(run, "RESULTS_MD", tmp_path / "R.md")
+    rec = {"id": "r1", "correct": True, "refused": False, "error": None, "answer": "1", "latency_ms": 1, "tokens_in": 1,
+           "tokens_out": 1, "cost_usd": None, "attempts": 1}
+    qs = [{"id": "r1", "question": "x", "type": "number", "group": "g"}]
+    run.write_markdown({"gemini": {"model": "m", "stamp": "old", "date": "d", "records": [rec]},
+                        "groq": {"model": "n", "stamp": run.STAMP, "date": "d", "records": [rec]}}, qs)
+    text = (tmp_path / "R.md").read_text()
+    assert "| groq: `n`" in text and "| gemini" not in text and "older code: gemini" in text
+
+
+def test_the_stamp_covers_the_agent_code():
+    assert len(run.STAMP) == 12 and run.STAMP != run.stamp(extra="x")
+
+
+def test_paraphrase_summary_leaves_out_provider_errors():  # 3 rate-limited wordings counted as "all 3 wrong"
+    from evals.paraphrase import summary
+    err = {"correct": False, "error": "provider: RateLimitError"}
+    ok = {"correct": True, "error": None}
+    recs = [dict(err, id="p01"), dict(err, id="p01"), dict(err, id="p01"),
+            dict(ok, id="p02"), dict(ok, id="p02"), dict(err, id="p02"),
+            dict(ok, id="p03"), dict(ok, id="p03"), dict(ok, id="p03")]
+    assert summary(recs) == {"right": 5, "answered": 5, "all_right": 1, "mixed": 0, "all_wrong": 0, "provider_errors": 4}
+
+
+def test_paraphrase_rerun_on_another_prompt_keeps_the_old_entry(tmp_path, monkeypatch):  # run 1 must stay run 1
+    import sys
+    import agent.agent as agent_mod
+    import agent.llm as llm
+    import evals.paraphrase as P
+    monkeypatch.setattr(P, "RESULTS_JSON", tmp_path / "r.json")
+    monkeypatch.setattr(P, "RESULTS_MD", tmp_path / "R.md")
+    monkeypatch.setattr(P, "QUESTIONS", [q for q in P.QUESTIONS if q[0] == "p45"])
+    monkeypatch.setattr(llm, "available", lambda: ["gemini"])
+    monkeypatch.setattr(agent_mod, "ask", lambda q, c=None: {"refused": True, "reason": "No forecasts.", "error": None, "answer": None,
+                                                             "columns": [], "rows": [], "answer_column": None, "sql": None,
+                                                             "latency_ms": 1, "tokens_in": 0, "tokens_out": 0, "attempts": 1})
+    monkeypatch.setenv(llm.CONFIGS["gemini"]["model_env"], "m")
+    run1 = {"model": "m", "date": "2026-12-15", "records": [{"id": "p45", "variant": 0, "correct": False, "error": None,
+                                                                 "answer": "x", "refused": False, "reason": None, "question": "q",
+                                                                 "expected_text": "refuse", "mark": "run 1"}]}
+    (tmp_path / "r.json").write_text(json.dumps({"gemini: m": run1}))  # saved before entries carried a prompt stamp
+    monkeypatch.setattr(sys, "argv", ["x", "--configs", "gemini", "--pause", "0"])
+    P.main()
+    saved = json.loads((tmp_path / "r.json").read_text())
+    assert saved["gemini: m"] == run1 and len(saved) == 2
