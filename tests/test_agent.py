@@ -179,7 +179,7 @@ def test_whole_portfolio_scope_is_not_a_label(monkeypatch):
 def test_labels_use_ids_not_names_or_dates(monkeypatch):
     fake(monkeypatch, '{"sql": "SELECT security_id, name, asset_class, yield_pct, period_end FROM dividend_yield(DATE \'2026-01-01\', '
                       'DATE \'2026-11-30\') WHERE asset_class = \'bond\' ORDER BY yield_pct DESC", "answer_column": "yield_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == "EUBF: 3.21%; USBF: 2.77% (measured to 2026-11-30, the last day of data)"
+    assert ask("q")["answer"] == "EUBF: 3.21%; USBF: 2.77%; (measured to 2026-11-30, the last day of data)"
 
 
 def test_nothing_in_a_period_inside_the_data_says_so(monkeypatch):  # "fees in Q1" was "can't answer"
@@ -425,3 +425,43 @@ def test_euro_and_pound_columns_show_their_unit(monkeypatch):  # "839,735.37" ha
     fake(monkeypatch, '{"sql": "SELECT sum(total_usd) / (SELECT rate FROM fx_on(DATE \'2026-06-30\') WHERE currency = \'EUR\') AS total_eur '
                       'FROM account_value(DATE \'2026-06-30\')", "answer_column": "total_eur", "explanation": "x"}')
     assert ask("q")["answer"] == "839,735.37 EUR"
+
+
+# --- findings from review round 5 ---
+def test_converted_unit_is_left_off_when_rows_name_their_currency(monkeypatch):  # showed "CHF: 31.47 EUR"
+    fake(monkeypatch, '{"sql": "SELECT currency, sum(amount) AS fees_eur FROM txn_clean WHERE type = \'FEE\' AND account_id = \'ACC-3\' '
+                      'GROUP BY currency ORDER BY currency", "answer_column": "fees_eur", "explanation": "x"}')
+    assert ask("q")["answer"] == "CHF: 31.47; EUR: 310.50"
+
+
+@pytest.mark.parametrize("alias", ["eur_to_usd", "usd_per_eur", "fx_eur", "rate"])
+def test_rate_aliases_show_four_decimals(alias):
+    assert agent.format_value(1.0632, alias) == "1.0632"
+
+
+@pytest.mark.parametrize("column, shown", [("income_generated_usd", "2,203.04 USD"), ("fx_gain_usd", "2,203.04 USD")])
+def test_a_name_merely_containing_rate_or_fx_is_an_amount(column, shown):  # "generated" contains "rate"
+    assert agent.format_value(2203.04, column) == shown
+
+
+def test_a_list_with_one_period_cut_short_says_so(monkeypatch):  # "Q3: -4.05%; Q4: -0.17%" hid that Q4 stops at Nov 30
+    fake(monkeypatch, '{"sql": "SELECT \'Q3\' AS quarter, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
+                      'WHERE scope = \'ALL\' UNION ALL SELECT \'Q4\', return_pct, period_end FROM modified_dietz(DATE \'2026-10-01\', '
+                      'DATE \'2026-12-31\') WHERE scope = \'ALL\' ORDER BY 1", "answer_column": "return_pct", "explanation": "x"}')
+    assert ask("q")["answer"] == "Q3: -4.05%; Q4: -0.17%; (rows ending 2026-11-30 are measured to the last day of data)"
+
+
+@pytest.mark.parametrize("sql", ['SELECT "now"() AS t FROM accounts', 'SELECT * FROM account_value("today"())'])
+def test_quoted_clock_functions_are_rejected(sql):
+    with pytest.raises(ValueError, match="current date"): check_sql(sql)
+
+
+def test_a_value_too_large_to_fetch_is_a_retry_not_a_crash():  # was OverflowError -> 500
+    with pytest.raises(ValueError, match="too large"): agent.run_sql("SELECT INTERVAL 100000000 YEAR AS i FROM accounts")
+
+
+def test_prompt_rules_from_review_5():
+    p = agent.SYSTEM_PROMPT
+    assert p.count("except local-currency amounts, which group by currency") == 2   # no rule pushes EUR + CHF into one sum
+    assert "or the converted total when another currency is asked" in p
+    assert '"Last month" means November 2026' in p

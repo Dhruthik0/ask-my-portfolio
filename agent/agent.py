@@ -134,7 +134,7 @@ OBJECTS (only these exist; there are no other tables)
 
 RULES
 - Pass dates as DATE 'YYYY-MM-DD'. Quarters: Q1 = Jan 1 to Mar 31, Q2 = Apr 1 to Jun 30, Q3 = Jul 1 to Sep 30, Q4 = Oct 1 to Dec 31.
-- "Today", "now" and "latest" mean {LAST_DATE}; say "as of {LAST_DATE}" in the explanation. "Last quarter" means Q3 2026. "2026" or "this year" means 2026-01-01 to {LAST_DATE}.
+- "Today", "now" and "latest" mean {LAST_DATE}; say "as of {LAST_DATE}" in the explanation. "Last quarter" means Q3 2026, the latest complete quarter. "Last month" means November 2026, the latest complete month. "2026" or "this year" means 2026-01-01 to {LAST_DATE}.
 - Weekend and holiday dates inside the data are valid: the macros use the last business day on or before them.
 - A value on a date outside {FIRST_DATE} to {LAST_DATE} cannot be answered. A period that runs past {LAST_DATE} is measured to
   {LAST_DATE}: select period_end so the end used is shown. A period starting before 2026-01-01 cannot be answered.
@@ -142,10 +142,12 @@ RULES
   empty before {FIRST_DATE}): do not move it to {FIRST_DATE}. prices_clean and fx_rates hold business days only, so
   for a price or rate on a date use price_on(d) or fx_on(d), which take the last business day on or before d.
 - "My portfolio", "total" and "all accounts" mean all four accounts unless an account or owner is named.
-- A named owner's figure is one combined number for all of that owner's accounts: sum over their accounts (txn_clean
-  has no owner column, so join accounts), and for a return read the modified_dietz row with scope = the owner's name.
-  List each account only when asked.
-- Portfolio or market value = securities + cash. Select securities_usd, cash_usd and total_usd together; answer_column total_usd.
+- A named owner's figure is one combined number for all of that owner's accounts,
+  except local-currency amounts, which group by currency: sum over their accounts (txn_clean has no owner column,
+  so join accounts), and for a return read the modified_dietz row with scope = the owner's name. List each account
+  only when asked.
+- Portfolio or market value = securities + cash. Select securities_usd, cash_usd and total_usd together; answer_column total_usd,
+  or the converted total when another currency is asked.
 - Equity share = equity value / (securities + cash) x 100 from breakdown(d), as equity_share_pct. Also select the share of
   securities only (equity / (equity + bond) x 100) as equity_share_of_securities_pct.
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
@@ -162,7 +164,8 @@ RULES
 - Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
   Sum local-currency amounts per currency (GROUP BY currency): never add amounts in different currencies (T0127 is a
   CHF fee in ACC-3, a EUR account). To convert, USD into EUR or GBP: divide by the rate; EUR or GBP into USD: multiply.
-- For a single total ("all", "total", one account's figure), return one row with no GROUP BY.
+- For a single total ("all", "total", one account's figure), return one row with no GROUP BY,
+  except local-currency amounts, which group by currency.
   Return one row per account, owner, security or sale only when the question asks "by", "each" or "which",
   and then select that id column (account_id, owner, security_id, txn_id or scope) next to the answer.
 - Name USD amount columns ending in _usd and percentage columns ending in _pct, in percent points (x 100: 12.5 means 12.5%).
@@ -185,7 +188,7 @@ DATE_LITERAL = re.compile(r"'(\d{4}-\d{2}-\d{2})'")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 CLOCK = re.compile(r"\b(current_date|current_time|current_timestamp|current_localtime|current_localtimestamp|localtime|localtimestamp)\b"
-                   r"|\b(today|now|get_current_date|get_current_time|get_current_timestamp|transaction_timestamp)\s*\(", re.I)
+                   r"|\b(today|now|get_current_date|get_current_time|get_current_timestamp|transaction_timestamp)\"?\s*\(", re.I)
 ALLOWED_DIGITS = re.compile(
     r"\d{4}-\d{2}-\d{2}|\bQ[1-4]\b|\bACC-\d+\b|\bT\d{4}\b|\b(?:"
     + "|".join(re.escape(s) for s, *_ in SECURITIES) + r")\b",
@@ -200,8 +203,9 @@ DATA_READ = re.compile(r'\b(?:from|join)\s+(?:"?main"?\.)?"?(?:'
                        + r")\b|\bdata_(?:first|last)\s*\(", re.I)
 # Lists, structs, maps, unions, blobs and bit strings can be huge, and are converted whole when fetched.
 NESTED = re.compile(r"\]$|^(?:STRUCT|MAP|UNION)\(|^(?:BLOB|BIT|VARIANT)$")
-# An FX rate under another name: eur_usd, gbpusd.
-FX_PAIR = re.compile(r"(?:usd|eur|gbp|chf)_?(?:usd|eur|gbp|chf)")
+# An FX rate under another name: eur_usd, gbpusd, eur_to_usd, usd_per_eur.
+CURRENCY_CODES = ("usd", "eur", "gbp", "chf")
+FX_PAIR = re.compile(r"(?:usd|eur|gbp|chf)_?(?:(?:to|per)_)?(?:usd|eur|gbp|chf)")
 
 
 def without_comments(sql):
@@ -267,22 +271,27 @@ def run_sql(sql):
         rows = cursor.fetchmany(MAX_ROWS + 1)
     except duckdb.InterruptException:
         raise ValueError("query timed out") from None
+    except OverflowError:  # INTERVAL 100000000 YEAR fails in the fetch, not in DuckDB
+        raise ValueError("A value is too large to show; select plain numbers, text or dates.") from None
     finally:
         timer.cancel()
         cursor.close()
     return columns, [[json_safe(v) for v in row] for row in rows[:MAX_ROWS]], len(rows) > MAX_ROWS
 
 
-def format_value(value, column):
+def format_value(value, column, unit=True):
+    """unit=False leaves off a currency read from the name (fees_eur) when the rows name their own currency."""
     if value is None:
         return "n/a"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
     name = column.lower()
-    if ("rate" in name and not name.endswith("_pct")) or FX_PAIR.fullmatch(name):  # an FX rate such as EURUSD 1.0632, not an amount
+    words = name.split("_")
+    is_rate = "rate" in words or FX_PAIR.fullmatch(name) or (words[0] == "fx" and all(w in CURRENCY_CODES for w in words[1:]))
+    if is_rate and not name.endswith("_pct"):  # an FX rate such as EURUSD 1.0632, not an amount
         return f"{value:,.4f}"
     text = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
-    if name[-4:] in ("_usd", "_eur", "_gbp", "_chf"):
+    if name.endswith("_usd") or (unit and name[-4:] in ("_eur", "_gbp", "_chf")):
         return f"{text} {name[-3:].upper()}"
     if column.lower().endswith("_pct"):
         return text + "%"
@@ -317,16 +326,19 @@ def format_answer(columns, rows, column, truncated):
     i = columns.index(column)
     shown = rows[:10]
     parts = []
+    unit = "currency" not in [c.lower() for c in columns]
     for row, label in zip(shown, row_labels(columns, shown, i)):
-        text = format_value(row[i], column)
+        text = format_value(row[i], column, unit)
         # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
         parts.append((f"{text}: {label}" if isinstance(row[i], str) else f"{label}: {text}") if label else text)
     answer = "; ".join(parts)
     if len(rows) > 10:
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
     ends = {row[j] for row in rows for j, c in enumerate(columns) if c.lower() == "period_end"} - {None}
-    if ends == {str(LAST_DATE)}:  # "Q4 2026" was cut short at the data end, or ran to it
-        answer += f" (measured to {LAST_DATE}, the last day of data)"
+    if str(LAST_DATE) in ends:  # "Q4 2026" was cut short at the data end, or ran to it
+        note = (f"(measured to {LAST_DATE}, the last day of data)" if len(ends) == 1
+                else f"(rows ending {LAST_DATE} are measured to the last day of data)")
+        answer += ("; " if len(rows) > 1 else " ") + note  # its own list item on the page, not part of the last row
     return answer
 
 
