@@ -9,3 +9,7 @@ setup:
 
 test:
 	$(PY) -m pytest -q
+
+eval:
+	$(PY) -m evals.expected
+	$(PY) -m evals.run
