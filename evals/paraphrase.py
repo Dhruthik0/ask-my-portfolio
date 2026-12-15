@@ -307,10 +307,14 @@ def write_markdown(saved):
              "| Model @ prompt | First run | Correct | Accuracy | All 3 right | Mixed | All 3 wrong | Provider errors |",
              "|---|---|---|---|---|---|---|---|"]
     kinds = {qid: kind for qid, kind, _ in QUESTIONS}
+    now = prompt_stamp()
+
     def label(key):
         if " @ " not in key:
             return key + " (prompt not recorded)"
-        return key + (" (held out)" if key.endswith(f"@ {HELD_OUT_STAMP}") else " (after fixes, not held out)")
+        if key.endswith(f"@ {HELD_OUT_STAMP}"):
+            return key + " (held out)"
+        return key + (" (after fixes, current prompt)" if key.endswith(f"@ {now}") else " (after fixes, not held out)")
     for c, entry in saved.items():
         s = summary(entry["records"])
         lines.append(f"| {label(c)} | {entry['date']} | {s['right']}/{s['answered']} | {s['right'] / max(s['answered'], 1) * 100:.0f}% "
@@ -395,7 +399,8 @@ def main():
                 done[(qid, v)] = rec
             print(f"[{c}] {n:3}/{len(todo)} {qid} w{v + 1} {'✓' if rec['correct'] else '✗'} "
                   f"{(rec['error'] or (('refused: ' + str(rec['reason'])) if rec['refused'] else rec['answer']) or '')[:90]}", flush=True)
-            # ponytail: re-read, update this entry, write; another run's next write restores anything a race drops
+            # ponytail: re-read, update this entry, write; no lock, so two writes in the same instant can drop this
+            # entry's latest answer until this run writes again (--retry-errors asks a lost one again)
             saved = load()
             saved[key] = {"model": model, "stamp": stamp, "date": first_run,
                           "records": sorted(done.values(), key=lambda r: order[(r["id"], r["variant"])])}

@@ -193,7 +193,8 @@ def test_results_md_flags_an_incomplete_run(tmp_path, monkeypatch):  # 9/10 sat 
            "tokens_out": 1, "cost_usd": None, "attempts": 1}
     qs = [{"id": "r1", "question": "x", "type": "number", "group": "g"}, {"id": "r2", "question": "y", "type": "number", "group": "g"}]
     run.write_markdown({"gemini": {"model": "m", "stamp": run.STAMP, "date": "d", "records": [rec]}}, qs)
-    assert "(incomplete: 1 of 2 asked)" in (tmp_path / "R.md").read_text()
+    text = (tmp_path / "R.md").read_text()
+    assert "(incomplete: 1 of 2 asked)" in text and "list price on OpenRouter" in text  # (review 6) the price source
 
 
 def test_two_eval_runs_do_not_wipe_each_other(tmp_path, monkeypatch):  # each rewrote the whole file from its own copy
@@ -223,3 +224,15 @@ def test_paraphrase_rerun_keeps_answers_when_rate_limited(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["x", "--configs", "gemini", "--pause", "0"])
     P.main()
     assert [r["correct"] for r in json.loads((tmp_path / "r.json").read_text())[key]["records"]] == [True, True, True]
+
+
+def test_paraphrase_marks_the_current_prompt(tmp_path, monkeypatch):  # (review 6) two after-fix rows looked alike
+    import evals.paraphrase as P
+    monkeypatch.setattr(P, "RESULTS_MD", tmp_path / "P.md")
+    rec = {"id": "p01", "variant": 0, "correct": True, "error": None, "answer": "1", "refused": False, "reason": None,
+           "question": "q", "expected_text": "1"}
+    now = P.prompt_stamp()
+    P.write_markdown({f"gemini: m @ {now}": {"model": "m", "date": "d", "records": [rec]},
+                      "gemini: m @ old000000000": {"model": "m", "date": "d", "records": [rec]}})
+    text = (tmp_path / "P.md").read_text()
+    assert f"gemini: m @ {now} (after fixes, current prompt)" in text and "gemini: m @ old000000000 (after fixes, not held out)" in text

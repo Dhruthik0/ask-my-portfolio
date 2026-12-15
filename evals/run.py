@@ -108,7 +108,8 @@ def load():
 
 
 def save(config, entry):
-    """Re-read, replace this model's entry, write atomically: a second run of another model keeps its answers."""
+    """Re-read, replace this model's entry, write atomically, so a second run of another model keeps its answers.
+    ponytail: no lock, so two writes in the same instant can still drop one answer; --retry-errors asks it again."""
     saved = load()
     saved[config] = entry
     tmp = RESULTS_JSON.with_name(f".{RESULTS_JSON.name}.{os.getpid()}")
@@ -191,7 +192,8 @@ def write_markdown(saved, questions):
     lines.append("- One run per model at temperature 0. Provider errors (rate limits, quota, network) count as wrong answers.")
     lines.append("- Latency is measured inside the agent and includes any provider back-off and retries; the pause between questions is not counted.")
     lines.append("- Free models change over time, so the model id and run date identify the run.")
-    lines.append("- Cost is the provider's paid list price for the tokens used; the free tiers used here bill nothing.")
+    lines.append("- Cost is the same model's paid list price on OpenRouter for the tokens used (see agent/llm.py); "
+                 "the free tiers used here bill nothing.")
     RESULTS_MD.write_text("\n".join(lines) + "\n")
 
 
