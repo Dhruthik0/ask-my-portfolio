@@ -22,7 +22,8 @@ MAX_ROWS = 200
 TIMEOUT_SECONDS = 10
 DEADLINE_SECONDS = 90  # no new model call after this; a call already running may finish
 NO_DATA = "The data can't answer this."
-NO_MATCH = "No matching records in the data for this period."
+NO_MATCH = "No matching records in the data."
+MAX_TEXT = 1000  # longest text cell returned; the database caps memory, not the size of the reply
 FALLBACK_EXPLANATION = "Computed by the SQL shown below."
 
 # ponytail: one shared connection built at import; each query gets its own cursor, which DuckDB allows across threads
@@ -160,13 +161,19 @@ STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
 DATE_LITERAL = re.compile(r"'(\d{4}-\d{2}-\d{2})'")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
-CLOCK = re.compile(r"\b(current_date|current_time|current_timestamp|localtime|localtimestamp)\b"
+CLOCK = re.compile(r"\b(current_date|current_time|current_timestamp|current_localtime|current_localtimestamp|localtime|localtimestamp)\b"
                    r"|\b(today|now|get_current_date|get_current_time|get_current_timestamp|transaction_timestamp)\s*\(", re.I)
 ALLOWED_DIGITS = re.compile(
     r"\d{4}-\d{2}-\d{2}|\bQ[1-4]\b|\bACC-\d+\b|\bT\d{4}\b|\b(?:"
     + "|".join(re.escape(s) for s, *_ in SECURITIES) + r")\b",
     re.I,
 )
+
+
+# Every answer must read the data: FROM or JOIN one of the objects, or call data_first()/data_last(). A SELECT of
+# typed-in figures would pass for a computed answer, and a bare name could be a column alias ("13500 AS cash").
+DATA_READ = re.compile(r"\b(?:from|join)\s+(?:" + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
+                       + r")\b|\bdata_(?:first|last)\s*\(", re.I)
 
 
 def parse_reply(text):
@@ -188,8 +195,11 @@ def check_sql(sql):
     statements = duckdb.extract_statements(sql)
     if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
         raise ValueError("Send exactly one SELECT (or WITH ... SELECT) statement.")
-    if CLOCK.search(STRING_LITERAL.sub("''", sql)):
+    code = STRING_LITERAL.sub("''", sql)
+    if CLOCK.search(code):
         raise ValueError(f"Do not use the current date or time; the latest data date is DATE '{LAST_DATE}'.")
+    if not DATA_READ.search(code):
+        raise ValueError("Read the answer from the data objects in the prompt; do not type figures into the SQL.")
     return sql.strip()
 
 
@@ -198,7 +208,9 @@ def json_safe(value):
         value = float(value)
     if isinstance(value, float):
         return value if math.isfinite(value) else None
-    if value is None or isinstance(value, (bool, int, str)):
+    if isinstance(value, str):
+        return value if len(value) <= MAX_TEXT else value[:MAX_TEXT] + "…"
+    if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, (datetime.date, datetime.datetime)):
         return value.isoformat()
@@ -236,24 +248,35 @@ def format_value(value, column):
 
 
 def row_labels(columns, rows, i):
-    """What names each row, e.g. "ACC-3" or "ACC-3 CHF": its id columns, else its other text.
-    In a list, a column with the same value in every row names nothing and is left out; so is the scope 'ALL'."""
-    keep = [j for j in range(len(columns)) if j != i and (len(rows) == 1 or len({row[j] for row in rows}) > 1)]
-    is_id = lambda j: columns[j].lower().endswith("_id") or columns[j].lower() in ("scope", "currency", "asset_class", "type")
+    """What names each row, e.g. "ACC-3", "ACC-3 CHF" or "ACC-2 2026-01-07": its id and date columns, else its other
+    text. A period_start or period_end date only echoes the question. In a list, a column with the same value in every row names
+    nothing and is left out; a single row's scope 'ALL' (the whole portfolio) is left out too."""
+    single = len(rows) == 1
+    keep = [j for j in range(len(columns)) if j != i and (single or len({row[j] for row in rows}) > 1)]
+
+    def names_row(j, v):
+        if isinstance(v, str) and ISO_DATE.match(v):
+            return columns[j].lower() not in ("period_start", "period_end")
+        return columns[j].lower().endswith("_id") or columns[j].lower() in ("scope", "currency", "asset_class", "type")
+
     labels = []
     for row in rows:
-        cells = [(j, row[j]) for j in keep if row[j] is not None and not (columns[j].lower() == "scope" and row[j] == "ALL")]
-        ids = [str(v) for j, v in cells if is_id(j)]
+        cells = [(j, row[j]) for j in keep if row[j] is not None and not (single and columns[j].lower() == "scope" and row[j] == "ALL")]
+        ids = [str(v) for j, v in cells if names_row(j, v)]
         texts = [v for j, v in cells if isinstance(v, str) and not ISO_DATE.match(v)]
-        labels.append(" ".join(ids or texts or ([] if len(rows) == 1 else [str(v) for j, v in cells][:1])))
+        figures = [] if single else [format_value(v, columns[j]) for j, v in cells][:1]
+        labels.append(" ".join(ids or texts or figures))
     return labels
 
 
 def format_answer(columns, rows, column, truncated):
     i = columns.index(column)
     shown = rows[:10]
-    parts = [f"{label}: {format_value(row[i], column)}" if label else format_value(row[i], column)
-             for row, label in zip(shown, row_labels(columns, shown, i))]
+    parts = []
+    for row, label in zip(shown, row_labels(columns, shown, i)):
+        text = format_value(row[i], column)
+        # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
+        parts.append((f"{text}: {label}" if isinstance(row[i], str) else f"{label}: {text}") if label else text)
     answer = "; ".join(parts)
     if len(rows) > 10:
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
@@ -271,11 +294,12 @@ def clean_text(text, fallback, question=""):
 
 def empty_reason(sql, rows):
     """Why the answer column has no value: the row exists but its figure is missing (the CHF fee has no USD rate),
-    the question's dates fall outside the data, or nothing matched inside it (no fees in Q1)."""
-    dates = DATE_LITERAL.findall(sql)
-    if any(v is not None for row in rows for v in row) or not dates:
+    the SQL's dates fall outside the data, or nothing matched inside it (no fees in Q1, no account ACC-9)."""
+    if any(v is not None for row in rows for v in row):
         return NO_DATA
-    return NO_MATCH if f"{FIRST_DATE.year}-01-01" <= min(dates) <= str(LAST_DATE) else OUTSIDE
+    dates = DATE_LITERAL.findall(sql)
+    inside = not dates or (f"{FIRST_DATE.year}-01-01" <= min(dates) <= str(LAST_DATE) and max(dates) >= str(FIRST_DATE))
+    return NO_MATCH if inside else OUTSIDE
 
 
 def ask(question, config=None):
@@ -318,7 +342,7 @@ def ask(question, config=None):
         except (ValueError, duckdb.Error) as e:
             result["error"] = str(e)
             messages += [
-                {"role": "assistant", "content": reply["text"]},
+                {"role": "assistant", "content": reply["text"] or "(empty reply)"},
                 {"role": "user", "content": f"That failed: {e}\nReply again with corrected JSON only."},
             ]
             continue

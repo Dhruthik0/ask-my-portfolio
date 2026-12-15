@@ -47,7 +47,7 @@ def test_file_read_never_returns_rows(monkeypatch):   # Review Focus 3
 
 def test_no_rows_is_refusal(monkeypatch):   # Review Focus 5
     fake(monkeypatch, '{"sql": "SELECT account_id, amount_usd AS fees_usd FROM txn_clean WHERE type=\'FEE\' AND account_id=\'ACC-9\'", "answer_column": "fees_usd", "explanation": "x"}')
-    r = ask("fees for ACC-9?"); assert r["refused"] and r["reason"] == "The data can't answer this."
+    r = ask("fees for ACC-9?"); assert r["refused"] and r["reason"] == "No matching records in the data."
 
 
 def test_null_answer_is_refusal(monkeypatch):   # Review Focus 5
@@ -95,21 +95,22 @@ def test_think_block_and_stray_braces(monkeypatch):
 
 
 def test_comments_and_a_trailing_semicolon_are_accepted():
-    assert agent.run_sql(check_sql("-- total\n/* x */ SELECT 1 AS a; -- done"))[1] == [[1]]
+    assert agent.run_sql(check_sql("-- total\n/* x */ SELECT count(*) AS a FROM accounts; -- done"))[1] == [[4]]
 
 
-@pytest.mark.parametrize("sql", ["SELECT current_date", "SELECT * FROM account_value(today())", "SELECT now()"])
+@pytest.mark.parametrize("sql", ["SELECT current_date", "SELECT * FROM account_value(today())", "SELECT now()",
+                                 "SELECT current_localtimestamp()", "SELECT current_localtime()"])
 def test_clock_functions_are_rejected(sql):
     with pytest.raises(ValueError): check_sql(sql)
 
 
 def test_cells_are_json_safe_and_column_match_ignores_case(monkeypatch):
-    fake(monkeypatch, '{"sql": "SELECT DATE \'2026-09-30\' AS day, 1.5::DECIMAL(9,2) AS x_usd, \'nan\'::DOUBLE AS y", "answer_column": "X_USD", "explanation": "x"}')
-    r = ask("q"); assert r["rows"] == [["2026-09-30", 1.5, None]] and r["answer"] == "1.50 USD"; json.dumps(r)
+    fake(monkeypatch, '{"sql": "SELECT DATE \'2026-09-30\' AS day, 1.5::DECIMAL(9,2) AS x_usd, \'nan\'::DOUBLE AS y FROM coverage", "answer_column": "X_USD", "explanation": "x"}')
+    r = ask("q"); assert r["rows"] == [["2026-09-30", 1.5, None]] and r["answer"] == "2026-09-30: 1.50 USD"; json.dumps(r)
 
 
 def test_nan_answer_is_refusal(monkeypatch):
-    fake(monkeypatch, '{"sql": "SELECT 0.0/0 AS r_pct", "answer_column": "r_pct", "explanation": "x"}'); assert ask("q")["refused"]
+    fake(monkeypatch, '{"sql": "SELECT 0.0/0 AS r_pct FROM coverage", "answer_column": "r_pct", "explanation": "x"}'); assert ask("q")["refused"]
 
 
 def test_value_after_the_data_ends_is_refusal(monkeypatch):      # needs Step 0
@@ -182,7 +183,7 @@ def test_labels_use_ids_not_names_or_dates(monkeypatch):
 def test_nothing_in_a_period_inside_the_data_says_so(monkeypatch):  # "fees in Q1" was "can't answer"
     fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\' '
                       'AND date BETWEEN DATE \'2026-01-01\' AND DATE \'2026-03-31\'", "answer_column": "fees_usd", "explanation": "x"}')
-    r = ask("fees in Q1 2026?"); assert r["refused"] and r["reason"] == "No matching records in the data for this period."
+    r = ask("fees in Q1 2026?"); assert r["refused"] and r["reason"] == "No matching records in the data."
 
 
 def test_unconverted_value_is_not_reported_as_no_records(monkeypatch):  # the CHF fee exists but has no USD value
@@ -210,8 +211,9 @@ def test_explanation_years_must_be_in_the_question_or_the_data(monkeypatch):  # 
     assert ask("2025 vs now?")["explanation"].startswith("Compared 2025 with 2026.")
 
 
-@pytest.mark.parametrize("sql", ["SELECT 'a;b' AS s", "SELECT 1 AS a; -- done", "FROM accounts SELECT account_id",
-                                 "(SELECT 1 AS a)", "SELECT 'as of now (latest)' AS note"])
+@pytest.mark.parametrize("sql", ["SELECT 'a;b' AS s FROM accounts", "SELECT 1 AS a FROM accounts; -- done", "FROM accounts SELECT account_id",
+                                 "(SELECT 1 AS a FROM accounts)", "SELECT 'as of now (latest)' AS note FROM coverage",
+                                 "SELECT data_last() AS last_day"])
 def test_check_sql_accepts_valid_selects(sql):  # each cost a retry before
     assert check_sql(sql)
 
@@ -219,3 +221,69 @@ def test_check_sql_accepts_valid_selects(sql):  # each cost a retry before
 def test_prompt_rules_from_the_review():
     p = agent.SYSTEM_PROMPT
     assert "percent points" in p and "currency column" in p and "gain_usd_at_sale_fx" in p
+
+
+# --- findings from review round 2 ---
+def test_sql_must_read_the_data(monkeypatch):  # SELECT 13500.00 AS gain_usd passed as a computed answer
+    for sql in ("SELECT 13500.00 AS gain_usd", "SELECT 13500 AS cash", "SELECT 'from holdings' AS s"):
+        with pytest.raises(ValueError, match="data"): check_sql(sql)
+    fake(monkeypatch, '{"sql": "SELECT 13500.00 AS gain_usd", "answer_column": "gain_usd", "explanation": "x"}', GOOD)
+    assert ask("q")["attempts"] == 2
+
+
+def test_unknown_account_inside_the_data_has_no_records(monkeypatch):
+    fake(monkeypatch, GOOD.replace("FROM account_value(DATE \'2026-09-30\')", "FROM account_value(DATE \'2026-09-30\') WHERE account_id = \'ACC-9\'"))
+    assert ask("q")["reason"] == "No matching records in the data."
+
+
+def test_before_the_first_data_day_is_outside(monkeypatch):  # 2026-01-01 is a holiday before 2026-01-02
+    fake(monkeypatch, GOOD.replace("2026-09-30", "2026-01-01")); assert ask("q")["reason"] == "The data covers only 2026-01-02 to 2026-11-30."
+
+
+def test_period_before_the_data_is_outside(monkeypatch):
+    fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\' AND date BETWEEN DATE \'2025-01-01\' '
+                      'AND DATE \'2025-12-31\'", "answer_column": "fees_usd", "explanation": "x"}')
+    assert ask("q")["reason"] == "The data covers only 2026-01-02 to 2026-11-30."
+
+
+def test_id_answer_is_named_by_its_formatted_figure(monkeypatch):  # was "-8.17480054920513: ACC-4"
+    fake(monkeypatch, '{"sql": "SELECT scope AS account_id, return_pct FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
+                      'WHERE scope LIKE \'ACC-%\' AND return_pct < 0 ORDER BY return_pct", "answer_column": "account_id", "explanation": "x"}')
+    assert ask("q")["answer"] == "ACC-4: -8.17%; ACC-2: -6.51%; ACC-1: -3.20%"
+
+
+def test_all_scope_is_named_in_a_list(monkeypatch):  # the whole-portfolio row was a bare "-4.05%"
+    fake(monkeypatch, '{"sql": "SELECT scope, return_pct FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') ORDER BY scope", '
+                      '"answer_column": "return_pct", "explanation": "x"}')
+    assert "; ALL: -4.05%" in ask("q")["answer"]
+
+
+def test_one_row_answer_keeps_a_date_that_is_the_answer(monkeypatch):  # "On which day..." lost the day
+    fake(monkeypatch, '{"sql": "SELECT account_id, date, amount_usd FROM txn_clean WHERE type = \'DEPOSIT\' ORDER BY amount_usd DESC LIMIT 1", '
+                      '"answer_column": "amount_usd", "explanation": "x"}')
+    assert ask("When was the largest deposit made?")["answer"] == "ACC-2 2026-01-07: 227,300.00 USD"
+
+
+def test_long_text_cells_are_cut(monkeypatch):  # SELECT repeat('x', 400000000) went whole into the JSON reply
+    fake(monkeypatch, '{"sql": "SELECT repeat(\'x\', 5000) AS s, count(*) AS n FROM accounts", "answer_column": "n", "explanation": "x"}')
+    assert len(ask("q")["rows"][0][0]) <= 1001
+
+
+def test_an_empty_reply_is_not_sent_back_empty(monkeypatch):  # Gemini rejects an empty text part with a 400
+    seen, queue = [], ["", GOOD]
+    def complete(config, messages):
+        seen.append([m["content"] for m in messages])
+        return {"text": queue.pop(0), "tokens_in": 0, "tokens_out": 0, "cost_usd": None}
+    monkeypatch.setattr(agent, "complete", complete)
+    assert ask("q")["attempts"] == 2 and all(content for content in seen[1])
+
+
+def test_slow_query_is_stopped(monkeypatch):
+    monkeypatch.setattr(agent, "TIMEOUT_SECONDS", 1)
+    with pytest.raises(ValueError, match="timed out"):
+        agent.run_sql("SELECT count(*) FROM range(3000000) a, range(3000000) b WHERE a.range + b.range = 7")
+
+
+def test_rows_are_capped_at_200():
+    columns, rows, truncated = agent.run_sql("SELECT range AS n FROM range(500)")
+    assert len(rows) == 200 and truncated

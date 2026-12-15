@@ -50,7 +50,8 @@ def average_cost_lots(trades):
 def build(db_path, data_dir=HERE.parent / "data"):
     con = duckdb.connect(str(db_path))
     for csv_name, table in TABLES.items():
-        con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_csv('{data_dir}/{csv_name}.csv')")
+        path = str(Path(data_dir) / f"{csv_name}.csv").replace("'", "''")  # a quote in the folder name stays text
+        con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_csv('{path}')")
     trades = con.execute(
         "SELECT t.txn_id, t.date, t.account_id, t.security_id, t.type, t.units, t.amount, t.currency, f.rate_to_usd "
         "FROM raw_transactions t ASOF LEFT JOIN fx_rates f ON t.currency = f.currency AND t.date >= f.date "

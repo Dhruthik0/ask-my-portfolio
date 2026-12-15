@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,7 @@ import datetime
 
 import pytest
 
+from agent import db
 from agent.db import average_cost_lots
 from conftest import A, q
 
@@ -119,3 +121,14 @@ def test_temp_database_is_removed_at_exit():  # (review) every process left a fo
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          cwd=Path(__file__).parent.parent)
     assert out.stdout.strip() and not os.path.exists(os.path.dirname(out.stdout.strip()))
+
+
+def test_pinned_cost_in_both_currencies(con):  # ACC-4 bought 7,247 GB1 for 98,124.38 GBP on 2026-04-16 at 1.2366
+    assert q(con, "SELECT cost, cost_usd FROM holdings(DATE '2026-11-30') WHERE account_id = 'ACC-4' AND security_id = 'GB1'") \
+        == [(A(98124.38), A(121340.61))]
+
+
+def test_build_works_from_a_folder_with_a_quote(tmp_path):  # (review 2) the path was pasted into the SQL
+    data = tmp_path / "o'brien"
+    shutil.copytree(Path(__file__).parent.parent / "data", data)
+    db.build(tmp_path / "x.duckdb", data)

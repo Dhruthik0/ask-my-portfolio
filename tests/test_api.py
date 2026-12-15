@@ -51,3 +51,9 @@ def test_agent_bug_is_500_not_a_provider_failure(client, monkeypatch):  # (revie
     monkeypatch.setattr("api.ask", bug)
     r = client.post("/ask", json={"question": "hi"})
     assert r.status_code == 500 and "provider" not in r.json()["detail"]
+
+
+def test_configs_default_falls_back_when_its_key_is_missing(client, monkeypatch):  # (review 2) untested
+    monkeypatch.setenv("DEFAULT_CONFIG", "gemini")
+    monkeypatch.setattr("api.available", lambda: ["groq"])
+    assert client.get("/configs").json() == {"configs": ["groq"], "default": "groq"}
