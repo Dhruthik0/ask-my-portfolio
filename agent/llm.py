@@ -8,29 +8,30 @@ from openai import BadRequestError, OpenAI
 
 load_dotenv()
 
-# Prices are USD per million tokens at each provider's paid rate, or None when there is no paid
-# price. The free tiers used for this project bill nothing; the price shows what a paid run costs.
+# Prices are USD per million tokens (input, output): each model's paid list price on OpenRouter,
+# from https://openrouter.ai/api/v1/models on 2026-12-15. The free tiers used here bill nothing;
+# the price shows what the same run would cost on a paid plan.
 CONFIGS = {
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "key_env": "GEMINI_API_KEY",
         "model_env": "GEMINI_MODEL",
-        "price_in": None,
-        "price_out": None,
+        "price_in": 0.30,
+        "price_out": 2.50,
     },
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "key_env": "GROQ_API_KEY",
         "model_env": "GROQ_MODEL",
-        "price_in": None,
-        "price_out": None,
+        "price_in": 0.09,
+        "price_out": 0.36,
     },
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
         "key_env": "OPENROUTER_API_KEY",
         "model_env": "OPENROUTER_MODEL",
-        "price_in": None,
-        "price_out": None,
+        "price_in": 0.15,
+        "price_out": 0.47,
     },
 }
 
