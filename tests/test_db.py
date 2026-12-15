@@ -1,5 +1,8 @@
+import datetime
+
 import pytest
 
+from agent.db import average_cost_lots
 from conftest import A, q
 
 def test_gb1_is_pounds(con):
@@ -41,3 +44,51 @@ def test_unrealized_is_value_minus_cost(con):
 def test_connection_is_locked_down(con):
     with pytest.raises(Exception): con.execute("CREATE TABLE x(i INT)")
     with pytest.raises(Exception): con.execute("SELECT * FROM read_csv('data/accounts.csv')")
+
+
+def test_raw_tables_are_hidden(con):
+    for name in ("prices", "transactions"):
+        with pytest.raises(Exception):
+            con.execute(f"SELECT * FROM {name} LIMIT 1")
+    assert q(con, "SELECT count(*) FROM prices_clean") == [(2370,)] and q(con, "SELECT count(*) FROM txn_clean") == [(142,)]
+
+
+def test_coverage(con):
+    assert q(con, "SELECT * FROM coverage") == [(datetime.date(2026, 1, 2), datetime.date(2026, 11, 30))]
+
+
+@pytest.mark.parametrize("d", ["2026-12-01", "2026-12-31", "2030-01-01", "2025-06-30", "2026-01-01"])
+def test_valuation_outside_coverage_has_no_rows(con, d):
+    for macro in ("account_value", "holdings", "cash", "breakdown"):
+        assert q(con, f"SELECT * FROM {macro}(DATE '{d}')") == []
+
+
+def test_selling_more_than_held_fails_loudly():
+    with pytest.raises(ValueError, match="T2"):
+        average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 1000.0, "USD"),
+                           ("T2", "2026-01-02", "A", "S", "SELL", 11, 1200.0, "USD")])
+
+
+def test_average_cost_with_a_buy_after_a_sell():  # a path the real data never takes
+    rows = average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 1000.0, "USD"),
+                              ("T2", "2026-01-02", "A", "S", "BUY", 10, 2000.0, "USD"),
+                              ("T3", "2026-01-03", "A", "S", "SELL", 5, 900.0, "USD"),
+                              ("T4", "2026-01-04", "A", "S", "BUY", 5, 1500.0, "USD")])
+    assert rows[2][-1] == A(150.0)  # 900 - 5 x 150
+    assert rows[3][8:11] == (20, A(3750.0), A(187.5))  # units, cost and average after the later buy
+
+
+def test_data_assumptions_hold(con):
+    # every trade executes at the cleaned close: this is also the evidence for the GB1 pence fix
+    assert q(con, "SELECT count(*) FROM lots l JOIN prices_clean p ON p.security_id = l.security_id AND p.date = l.date "
+                  "WHERE abs(l.amount / l.units / p.close - 1) > 0.02") == [(0,)]
+    # T0127 is the only transaction not in its account's currency
+    assert q(con, "SELECT txn_id FROM txn_clean t JOIN accounts a USING (account_id) WHERE t.currency <> a.currency") == [("T0127",)]
+    # every security sits in an account of its own currency
+    assert q(con, "SELECT count(*) FROM lots l JOIN accounts a USING (account_id) JOIN securities s USING (security_id) "
+                  "WHERE a.currency <> s.currency") == [(0,)]
+
+
+def test_no_environment_access(con):
+    with pytest.raises(Exception):
+        con.execute("SELECT getenv('HOME')")

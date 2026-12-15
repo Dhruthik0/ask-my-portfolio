@@ -1,3 +1,5 @@
+import datetime
+
 import pytest
 
 from conftest import A, q
@@ -34,3 +36,26 @@ def test_positions_daily_matches_holdings(con):
 def test_fees_usd_by_account(con):
     got = dict(q(con, "SELECT account_id, sum(amount_usd) FROM txn_clean WHERE type='FEE' GROUP BY 1"))
     assert got == {"ACC-1": A(363.23), "ACC-2": A(371.25), "ACC-3": A(334.71), "ACC-4": A(317.54)}
+
+
+@pytest.mark.parametrize("start,end", [("2026-09-30", "2026-07-01"), ("2025-07-01", "2026-03-31"),
+                                       ("2025-07-01", "2025-09-30"), ("2026-12-01", "2026-12-31")])
+def test_bad_periods_have_no_rows(con, start, end):
+    assert q(con, f"SELECT * FROM modified_dietz(DATE '{start}', DATE '{end}')") == []
+    assert q(con, f"SELECT * FROM dividend_yield(DATE '{start}', DATE '{end}')") == []
+
+
+def test_period_end_is_clamped_to_the_data_end(con):
+    full = q(con, "SELECT scope, return_pct, period_end FROM modified_dietz(DATE '2026-01-01', DATE '2026-12-31') ORDER BY 1")
+    ytd = q(con, "SELECT scope, return_pct, period_end FROM modified_dietz(DATE '2026-01-01', DATE '2026-11-30') ORDER BY 1")
+    assert len(full) == 7 and full == [(s, A(r), e) for s, r, e in ytd] and full[0][2] == datetime.date(2026, 11, 30)
+
+
+def test_dividend_yield_2026(con):
+    got = {s: (d, y) for s, d, y in q(con, "SELECT security_id, dividends_usd, yield_pct "
+                                          "FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30')")}
+    assert got["USBF"] == (A(2958.15), A(2.7728)) and got["EUBF"] == (A(1411.98), A(3.2094))
+
+
+def test_period_before_any_deposit_has_null_return(con):
+    assert q(con, "SELECT return_pct FROM modified_dietz(DATE '2026-01-01', DATE '2026-01-05') WHERE scope = 'ALL'") == [(None,)]

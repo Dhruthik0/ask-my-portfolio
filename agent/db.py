@@ -7,7 +7,10 @@ from pathlib import Path
 import duckdb
 
 HERE = Path(__file__).parent
-TABLES = ["accounts", "securities", "transactions", "prices", "fx_rates"]
+# CSV name -> table name. Prices and transactions are loaded under raw_ names so that SQL
+# reaching for the uncleaned data (GB1 in pence, the CHF fee) fails instead of quietly using it.
+TABLES = {"accounts": "accounts", "securities": "securities", "fx_rates": "fx_rates",
+          "prices": "raw_prices", "transactions": "raw_transactions"}
 
 
 def average_cost_lots(trades):
@@ -25,6 +28,8 @@ def average_cost_lots(trades):
             cost[key] += amount
             avg = cost[key] / units[key]
         else:
+            if n > units[key] + 1e-9:
+                raise ValueError(f"{txn_id} sells {n} units of {security} in {account} but only {units[key]} are held")
             avg = cost[key] / units[key]
             gain = amount - n * avg
             units[key] -= n
@@ -35,11 +40,11 @@ def average_cost_lots(trades):
 
 def build(db_path, data_dir=HERE.parent / "data"):
     con = duckdb.connect(str(db_path))
-    for table in TABLES:
-        con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_csv('{data_dir}/{table}.csv')")
+    for csv_name, table in TABLES.items():
+        con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_csv('{data_dir}/{csv_name}.csv')")
     trades = con.execute(
         "SELECT txn_id, date, account_id, security_id, type, units, amount, currency "
-        "FROM transactions WHERE type IN ('BUY', 'SELL') ORDER BY date, txn_id"
+        "FROM raw_transactions WHERE type IN ('BUY', 'SELL') ORDER BY date, txn_id"
     ).fetchall()
     con.execute(
         "CREATE TABLE lots (txn_id VARCHAR, date DATE, account_id VARCHAR, security_id VARCHAR, type VARCHAR, "
@@ -59,5 +64,6 @@ def connect(db_path=None):
         build(db_path)
     con = duckdb.connect(str(db_path), read_only=True)
     con.execute("SET enable_external_access = false")
+    con.execute("SET memory_limit = '512MB'")
     con.execute("SET lock_configuration = true")
     return con

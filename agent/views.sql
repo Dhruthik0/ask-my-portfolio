@@ -1,23 +1,32 @@
 -- Cleaned views and finance macros. The agent's SQL reads these, never the raw tables.
 -- A macro called with a date d answers "as of the close of day d".
+-- Point-in-time macros return no rows for a date outside the data, so a missing value is never a number.
+
+-- First and last day with data (2026-01-02 to 2026-11-30).
+CREATE VIEW coverage AS SELECT min(date) AS first_date, max(date) AS last_date FROM fx_rates;
+CREATE MACRO data_first() AS (SELECT first_date FROM coverage);
+CREATE MACRO data_last() AS (SELECT last_date FROM coverage);
+CREATE MACRO in_coverage(d) AS CAST(d AS DATE) BETWEEN data_first() AND data_last();
 
 -- GB1 is quoted in pence (close ~1354 while trade T0046 paid 13.54 per unit); the rest are in main units.
 CREATE VIEW prices_clean AS
 SELECT security_id, date, CASE WHEN security_id = 'GB1' THEN close / 100 ELSE close END AS close
-FROM prices;
+FROM raw_prices;
 
 -- Amounts in USD at the transaction-date rate. T0127 is in CHF, which has no rate: not convertible.
 CREATE VIEW txn_clean AS
 SELECT t.*, f.rate_to_usd IS NOT NULL AS convertible, t.amount * f.rate_to_usd AS amount_usd
-FROM transactions t
+FROM raw_transactions t
 ASOF LEFT JOIN fx_rates f ON t.currency = f.currency AND t.date >= f.date;
 
 -- Last known FX rate and price on or before d, so weekend dates work.
 CREATE MACRO fx_on(d) AS TABLE
-SELECT currency, max_by(rate_to_usd, date) AS rate FROM fx_rates WHERE date <= d GROUP BY currency;
+SELECT currency, max_by(rate_to_usd, date) AS rate FROM fx_rates
+WHERE date <= CAST(d AS DATE) AND in_coverage(d) GROUP BY currency;
 
 CREATE MACRO price_on(d) AS TABLE
-SELECT security_id, max_by(close, date) AS price FROM prices_clean WHERE date <= d GROUP BY security_id;
+SELECT security_id, max_by(close, date) AS price FROM prices_clean
+WHERE date <= CAST(d AS DATE) AND in_coverage(d) GROUP BY security_id;
 
 -- Positions held on d. value, cost and unrealized_gain are in the security's currency.
 CREATE MACRO holdings(d) AS TABLE
@@ -25,7 +34,7 @@ WITH last_lot AS (
     SELECT account_id, security_id,
            max_by(units_after, (date, txn_id)) AS units,
            max_by(cost_after, (date, txn_id)) AS cost
-    FROM lots WHERE date <= d GROUP BY account_id, security_id
+    FROM lots WHERE date <= CAST(d AS DATE) GROUP BY account_id, security_id
 )
 SELECT l.account_id, a.owner, l.security_id, s.asset_class, s.currency, l.units, l.cost, p.price,
        l.units * p.price AS value,
@@ -46,11 +55,11 @@ WITH balance AS (
            coalesce(sum(CASE WHEN t.type IN ('DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST')
                              THEN t.amount ELSE -t.amount END), 0) AS cash
     FROM accounts a
-    LEFT JOIN txn_clean t ON t.account_id = a.account_id AND t.date <= d AND t.convertible
+    LEFT JOIN txn_clean t ON t.account_id = a.account_id AND t.date <= CAST(d AS DATE) AND t.convertible
     GROUP BY a.account_id, a.owner, a.currency
 )
-SELECT b.account_id, b.owner, b.currency, b.cash, coalesce(b.cash * f.rate, 0) AS cash_usd
-FROM balance b LEFT JOIN fx_on(d) f USING (currency);
+SELECT b.account_id, b.owner, b.currency, b.cash, b.cash * f.rate AS cash_usd
+FROM balance b JOIN fx_on(d) f USING (currency);
 
 -- Value in USD per account and asset class: equity, bond, cash.
 CREATE MACRO breakdown(d) AS TABLE
@@ -59,7 +68,7 @@ FROM holdings(d) GROUP BY account_id, owner, asset_class
 UNION ALL
 SELECT account_id, owner, 'cash' AS asset_class, cash_usd AS value_usd FROM cash(d);
 
--- Account value in USD: securities + cash. Always one row per account.
+-- Account value in USD: securities + cash. One row per account inside the data, none outside it.
 CREATE MACRO account_value(d) AS TABLE
 SELECT c.account_id, c.owner,
        coalesce(h.securities_usd, 0) AS securities_usd,
@@ -92,30 +101,70 @@ JOIN securities s ON s.security_id = pr.security_id
 JOIN fx_rates f ON f.currency = s.currency AND f.date = p.date
 WHERE l.units_after > 0;
 
+-- A period is valid when it starts on or after 1 January of the first data year and does not end
+-- before it starts. Its end is cut to the last data day: "2026" means 2026-01-01 to 2026-11-30.
+CREATE MACRO period_end_used(period_end) AS least(CAST(period_end AS DATE), data_last());
+CREATE MACRO valid_period(period_start, period_end) AS
+    CAST(period_start AS DATE) >= date_trunc('year', data_first())
+    AND period_end_used(period_end) >= CAST(period_start AS DATE);
+
 -- Modified Dietz return in USD for a period, per account, per owner and for 'ALL'.
 --   R = (V_end - V_start - F) / (V_start + sum(w_i * F_i)),  w_i = (D - d_i) / D
 -- V_start is the close of the day before period_start; days are calendar days counted from that day.
 -- F_i are deposits (+) and withdrawals (-) inside the period, in USD at the flow-date rate.
+-- Before the first data day every account was empty (each opens with a deposit), so its value counts as 0.
 CREATE MACRO modified_dietz(period_start, period_end) AS TABLE
 WITH flows AS (
     SELECT account_id,
            CASE WHEN type = 'DEPOSIT' THEN amount_usd ELSE -amount_usd END AS flow,
-           (CAST(period_end AS DATE) - date) / (CAST(period_end AS DATE) - (CAST(period_start AS DATE) - 1)) AS weight
+           (period_end_used(period_end) - date) / (period_end_used(period_end) - (CAST(period_start AS DATE) - 1)) AS weight
     FROM txn_clean
-    WHERE type IN ('DEPOSIT', 'WITHDRAWAL') AND date BETWEEN CAST(period_start AS DATE) AND CAST(period_end AS DATE)
+    WHERE type IN ('DEPOSIT', 'WITHDRAWAL') AND date BETWEEN CAST(period_start AS DATE) AND period_end_used(period_end)
 ), by_account AS (
-    SELECT s.account_id, s.owner, s.total_usd AS v_start, e.total_usd AS v_end,
-           coalesce((SELECT sum(flow) FROM flows f WHERE f.account_id = s.account_id), 0) AS net_flow,
-           coalesce((SELECT sum(flow * weight) FROM flows f WHERE f.account_id = s.account_id), 0) AS weighted_flow
-    FROM account_value(CAST(period_start AS DATE) - 1) s
-    JOIN account_value(CAST(period_end AS DATE)) e USING (account_id)
+    SELECT a.account_id, a.owner,
+           coalesce(s.total_usd, 0) AS v_start,
+           coalesce(e.total_usd, 0) AS v_end,
+           coalesce((SELECT sum(flow) FROM flows f WHERE f.account_id = a.account_id), 0) AS net_flow,
+           coalesce((SELECT sum(flow * weight) FROM flows f WHERE f.account_id = a.account_id), 0) AS weighted_flow,
+           period_end_used(period_end) AS end_used
+    FROM accounts a
+    LEFT JOIN account_value(CAST(period_start AS DATE) - 1) s USING (account_id)
+    LEFT JOIN account_value(period_end_used(period_end)) e USING (account_id)
+    WHERE valid_period(period_start, period_end)
 ), scoped AS (
-    SELECT account_id AS scope, v_start, v_end, net_flow, weighted_flow FROM by_account
-    UNION ALL SELECT owner, v_start, v_end, net_flow, weighted_flow FROM by_account
-    UNION ALL SELECT 'ALL', v_start, v_end, net_flow, weighted_flow FROM by_account
+    SELECT account_id AS scope, v_start, v_end, net_flow, weighted_flow, end_used FROM by_account
+    UNION ALL SELECT owner, v_start, v_end, net_flow, weighted_flow, end_used FROM by_account
+    UNION ALL SELECT 'ALL', v_start, v_end, net_flow, weighted_flow, end_used FROM by_account
 )
 SELECT scope,
        sum(v_start) AS v_start_usd, sum(v_end) AS v_end_usd,
        sum(net_flow) AS net_flow_usd, sum(weighted_flow) AS weighted_flow_usd,
-       (sum(v_end) - sum(v_start) - sum(net_flow)) / nullif(sum(v_start) + sum(weighted_flow), 0) * 100 AS return_pct
+       (sum(v_end) - sum(v_start) - sum(net_flow)) / nullif(sum(v_start) + sum(weighted_flow), 0) * 100 AS return_pct,
+       any_value(end_used) AS period_end
 FROM scoped GROUP BY scope;
+
+-- Dividend yield per security over a period, pooled over accounts, not annualized:
+-- dividends received (USD, pay-date rate) / average daily USD value on the business days it was held.
+-- Per-unit dividends differ by account for the same security, so a per-unit yield is not used.
+CREATE MACRO dividend_yield(period_start, period_end) AS TABLE
+WITH daily AS (
+    SELECT security_id, date, sum(value_usd) AS value_usd
+    FROM positions_daily
+    WHERE date BETWEEN CAST(period_start AS DATE) AND period_end_used(period_end)
+      AND valid_period(period_start, period_end)
+    GROUP BY security_id, date
+), held AS (
+    SELECT security_id, avg(value_usd) AS avg_value_usd FROM daily GROUP BY security_id
+), paid AS (
+    SELECT security_id, sum(amount_usd) AS dividends_usd FROM txn_clean
+    WHERE type = 'DIVIDEND' AND date BETWEEN CAST(period_start AS DATE) AND period_end_used(period_end)
+    GROUP BY security_id
+)
+SELECT h.security_id, s.name, s.asset_class,
+       coalesce(p.dividends_usd, 0) AS dividends_usd,
+       h.avg_value_usd,
+       coalesce(p.dividends_usd, 0) / h.avg_value_usd * 100 AS yield_pct,
+       period_end_used(period_end) AS period_end
+FROM held h
+JOIN securities s USING (security_id)
+LEFT JOIN paid p USING (security_id);
