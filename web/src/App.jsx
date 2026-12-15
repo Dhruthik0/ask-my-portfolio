@@ -47,7 +47,7 @@ export default function App() {
         setConfig(body.default || body.configs[0] || "");
       })
       .catch(() => {
-        setConfigs([]);
+        // configs stays null: a failed /configs call says nothing about whether a model is configured
         setStatus("error");
         setError("Can't reach the API. Start it with `make dev` and reload this page.");
       });
@@ -83,7 +83,7 @@ export default function App() {
     }
   }
 
-  const noModel = configs !== null && configs.length === 0 && status !== "error";
+  const noModel = configs !== null && configs.length === 0;
 
   return (
     <main className="page">
@@ -169,8 +169,8 @@ function Result({ result }) {
           {result.rows.length > 1 ? (
             // The agent joins one "label: value" part per row with "; ".
             <ul className="figure-list">
-              {result.answer.split("; ").map((part) => (
-                <li key={part}>{part}</li>
+              {result.answer.split("; ").map((part, k) => (
+                <li key={k}>{part}</li>
               ))}
             </ul>
           ) : (
@@ -182,7 +182,7 @@ function Result({ result }) {
 
       {result.sql && (
         <div className="working">
-          <h2>SQL that ran</h2>
+          <h2>{result.error ? "Last SQL tried" : "SQL that ran"}</h2>
           <pre>
             <code>{result.sql}</code>
           </pre>
@@ -197,7 +197,7 @@ function Result({ result }) {
               <thead>
                 <tr>
                   {result.columns.map((c, i) => (
-                    <th key={c} scope="col" className={cellClass(i)}>
+                    <th key={i} scope="col" className={cellClass(i)}>
                       {c}
                     </th>
                   ))}
