@@ -68,3 +68,54 @@ SELECT c.account_id, c.owner,
 FROM cash(d) c
 LEFT JOIN (SELECT account_id, sum(value_usd) AS securities_usd FROM holdings(d) GROUP BY account_id) h
 USING (account_id);
+
+-- One row per sale. Cost uses average cost (see db.average_cost_lots); gain_usd converts at the sale-date rate.
+CREATE VIEW realized_gains AS
+SELECT l.txn_id, l.date, l.account_id, a.owner, l.security_id, l.units,
+       l.amount AS proceeds, l.avg_cost, l.units * l.avg_cost AS cost,
+       l.realized_gain AS gain, l.currency, l.realized_gain * f.rate_to_usd AS gain_usd
+FROM lots l
+JOIN accounts a USING (account_id)
+ASOF JOIN fx_rates f ON l.currency = f.currency AND l.date >= f.date
+WHERE l.type = 'SELL';
+
+-- Units and USD value of every held position on every business day.
+-- ponytail: assumes at most one trade per account, security and day (true here); else pick the last by txn_id.
+CREATE VIEW positions_daily AS
+WITH pairs AS (SELECT DISTINCT account_id, security_id FROM lots)
+SELECT p.date, pr.account_id, pr.security_id, l.units_after AS units,
+       l.units_after * p.close * f.rate_to_usd AS value_usd
+FROM pairs pr
+JOIN prices_clean p USING (security_id)
+ASOF JOIN lots l ON l.account_id = pr.account_id AND l.security_id = pr.security_id AND p.date >= l.date
+JOIN securities s ON s.security_id = pr.security_id
+JOIN fx_rates f ON f.currency = s.currency AND f.date = p.date
+WHERE l.units_after > 0;
+
+-- Modified Dietz return in USD for a period, per account, per owner and for 'ALL'.
+--   R = (V_end - V_start - F) / (V_start + sum(w_i * F_i)),  w_i = (D - d_i) / D
+-- V_start is the close of the day before period_start; days are calendar days counted from that day.
+-- F_i are deposits (+) and withdrawals (-) inside the period, in USD at the flow-date rate.
+CREATE MACRO modified_dietz(period_start, period_end) AS TABLE
+WITH flows AS (
+    SELECT account_id,
+           CASE WHEN type = 'DEPOSIT' THEN amount_usd ELSE -amount_usd END AS flow,
+           (CAST(period_end AS DATE) - date) / (CAST(period_end AS DATE) - (CAST(period_start AS DATE) - 1)) AS weight
+    FROM txn_clean
+    WHERE type IN ('DEPOSIT', 'WITHDRAWAL') AND date BETWEEN CAST(period_start AS DATE) AND CAST(period_end AS DATE)
+), by_account AS (
+    SELECT s.account_id, s.owner, s.total_usd AS v_start, e.total_usd AS v_end,
+           coalesce((SELECT sum(flow) FROM flows f WHERE f.account_id = s.account_id), 0) AS net_flow,
+           coalesce((SELECT sum(flow * weight) FROM flows f WHERE f.account_id = s.account_id), 0) AS weighted_flow
+    FROM account_value(CAST(period_start AS DATE) - 1) s
+    JOIN account_value(CAST(period_end AS DATE)) e USING (account_id)
+), scoped AS (
+    SELECT account_id AS scope, v_start, v_end, net_flow, weighted_flow FROM by_account
+    UNION ALL SELECT owner, v_start, v_end, net_flow, weighted_flow FROM by_account
+    UNION ALL SELECT 'ALL', v_start, v_end, net_flow, weighted_flow FROM by_account
+)
+SELECT scope,
+       sum(v_start) AS v_start_usd, sum(v_end) AS v_end_usd,
+       sum(net_flow) AS net_flow_usd, sum(weighted_flow) AS weighted_flow_usd,
+       (sum(v_end) - sum(v_start) - sum(net_flow)) / nullif(sum(v_start) + sum(weighted_flow), 0) * 100 AS return_pct
+FROM scoped GROUP BY scope;
