@@ -74,6 +74,7 @@ def complete(config, messages):
             rejected = [name for name in options if name in str(e)] or [n for n in ["response_format"] if n in options]
             if not rejected:
                 raise
+            print(f"[{config}] {model} rejected {rejected[0]}; retrying without it", file=sys.stderr)
             options.pop(rejected[0])
     usage = reply.usage
     tokens_in = (usage and usage.prompt_tokens) or 0

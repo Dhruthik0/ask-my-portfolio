@@ -42,7 +42,7 @@ def test_check_sql_rejects(sql):   # Review Focus 3
 
 
 def test_file_read_never_returns_rows(monkeypatch):   # Review Focus 3
-    bad = '{"sql": "SELECT * FROM read_csv(\'data/accounts.csv\')", "answer_column": "owner", "explanation": "x"}'
+    bad = '{"sql": "SELECT * FROM accounts, read_csv(\'data/accounts.csv\')", "answer_column": "owner", "explanation": "x"}'
     fake(monkeypatch, bad, bad, bad); assert ask("q")["rows"] == []
 
 
@@ -428,10 +428,8 @@ def test_euro_and_pound_columns_show_their_unit(monkeypatch):  # "839,735.37" ha
 
 
 # --- findings from review round 5 ---
-def test_converted_unit_is_left_off_when_rows_name_their_currency(monkeypatch):  # showed "CHF: 31.47 EUR"
-    fake(monkeypatch, '{"sql": "SELECT currency, sum(amount) AS fees_eur FROM txn_clean WHERE type = \'FEE\' AND account_id = \'ACC-3\' '
-                      'GROUP BY currency ORDER BY currency", "answer_column": "fees_eur", "explanation": "x"}')
-    assert ask("q")["answer"] == "CHF: 31.47; EUR: 310.50"
+def test_local_sums_are_named_local_so_no_unit_is_guessed():  # (review 5) "CHF: 31.47 EUR" came from a fees_eur alias
+    assert "Name local-currency amount columns ending in _local" in agent.SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("alias", ["eur_to_usd", "usd_per_eur", "fx_eur", "rate"])
@@ -448,7 +446,7 @@ def test_a_list_with_one_period_cut_short_says_so(monkeypatch):  # "Q3: -4.05%; 
     fake(monkeypatch, '{"sql": "SELECT \'Q3\' AS quarter, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
                       'WHERE scope = \'ALL\' UNION ALL SELECT \'Q4\', return_pct, period_end FROM modified_dietz(DATE \'2026-10-01\', '
                       'DATE \'2026-12-31\') WHERE scope = \'ALL\' ORDER BY 1", "answer_column": "return_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == "Q3: -4.05%; Q4: -0.17%; (rows ending 2026-11-30 are measured to the last day of data)"
+    assert ask("q")["answer"] == "Q3: -4.05%; Q4: -0.17%; (Q4 measured to 2026-11-30, the last day of data)"
 
 
 @pytest.mark.parametrize("sql", ['SELECT "now"() AS t FROM accounts', 'SELECT * FROM account_value("today"())'])
@@ -465,3 +463,78 @@ def test_prompt_rules_from_review_5():
     assert p.count("except local-currency amounts, which group by currency") == 2   # no rule pushes EUR + CHF into one sum
     assert "or the converted total when another currency is asked" in p
     assert '"Last month" means November 2026' in p
+
+
+# --- findings from review round 6 ---
+def test_a_one_currency_list_keeps_its_currency(monkeypatch):  # "2: 80.57; 3: 84.40; 4: 98.10" named no currency
+    fake(monkeypatch, '{"sql": "SELECT quarter(date) AS quarter, currency, sum(amount) AS fees_local FROM txn_clean WHERE type = \'FEE\' '
+                      'AND account_id = \'ACC-4\' GROUP BY quarter, currency ORDER BY quarter", "answer_column": "fees_local", "explanation": "x"}')
+    assert ask("q")["answer"] == "2 GBP: 80.57; 3 GBP: 84.40; 4 GBP: 98.10"
+
+
+def test_converted_values_keep_their_unit_beside_the_account_currency(monkeypatch):  # "ACC-4 GBP: 195,144.14" was in EUR
+    fake(monkeypatch, '{"sql": "SELECT v.account_id, a.currency, v.total_usd / f.rate AS total_eur FROM account_value(DATE \'2026-06-30\') v '
+                      'JOIN accounts a ON a.account_id = v.account_id, fx_on(DATE \'2026-06-30\') f WHERE f.currency = \'EUR\' '
+                      'ORDER BY v.account_id", "answer_column": "total_eur", "explanation": "x"}')
+    parts = ask("q")["answer"].split("; ")
+    assert len(parts) == 4 and all(p.endswith(" EUR") for p in parts)
+
+
+def test_a_stray_digit_drops_only_its_clause():  # the T0127 note vanished with "all 4 accounts"
+    text = "Sum of fees across all 4 accounts; the CHF fee T0127 has no USD rate and is left out."
+    assert agent.clean_text(text, "fallback") == "the CHF fee T0127 has no USD rate and is left out."
+    assert agent.clean_text("It was 5 percent.", "fallback") == "fallback"
+
+
+def test_a_pair_named_amount_is_not_a_rate():  # sum(value_usd) AS gbp_usd showed 142,583.9100
+    assert agent.format_value(142583.91, "gbp_usd") == "142,583.91 USD"
+    assert agent.format_value(1.2161, "gbp_usd") == "1.2161"
+
+
+def test_a_euro_named_local_sum_is_not_shown_as_euros(monkeypatch):  # (review 5 again) "CHF: 31.47 EUR" without any FX rate read
+    fake(monkeypatch, '{"sql": "SELECT currency, sum(amount) AS fees_eur FROM txn_clean WHERE type = \'FEE\' AND account_id = \'ACC-3\' '
+                      'GROUP BY currency ORDER BY currency", "answer_column": "fees_eur", "explanation": "x"}')
+    assert ask("q")["answer"] == "CHF: 31.47; EUR: 310.50"
+
+
+def test_a_pound_account_sum_named_in_euros_shows_its_own_currency(monkeypatch):
+    fake(monkeypatch, '{"sql": "SELECT quarter(date) AS quarter, currency, sum(amount) AS fees_eur FROM txn_clean WHERE type = \'FEE\' '
+                      'AND account_id = \'ACC-4\' GROUP BY quarter, currency ORDER BY quarter", "answer_column": "fees_eur", "explanation": "x"}')
+    assert ask("q")["answer"] == "2 GBP: 80.57; 3 GBP: 84.40; 4 GBP: 98.10"
+
+
+def test_the_note_never_has_an_empty_label():  # the cut row was past the 10 shown: "( measured to ...)"
+    rows = [[f"M{k:02d}", 1.0, "2026-10-31"] for k in range(1, 12)] + [["M12", 2.0, "2026-11-30"]]
+    answer = agent.format_answer(["month", "return_pct", "period_end"], rows, "return_pct", False)
+    assert answer.endswith("; (rows ending 2026-11-30 are measured to the last day of data)")
+
+
+def test_local_amounts_come_with_their_currency():  # "2: 80.57; 3: 84.40" named no currency: the SQL had none
+    assert "Name local-currency amount columns ending in _local and select currency beside them" in agent.SYSTEM_PROMPT
+
+
+def test_prompt_rules_from_review_6():
+    p = agent.SYSTEM_PROMPT
+    assert '"by", "each", "every", "per" or "which"' in p                       # "the value of every account" is a list
+    assert "when the security's own currency is asked, answer with gain" in p   # "realized gain on GB1 in pounds"
+    assert "or unrealized_gain in the security's own currency" in p
+
+
+def test_a_dropped_temperature_is_logged(monkeypatch, capsys):  # it was dropped silently, so a run's settings were unknown
+    import httpx
+    from types import SimpleNamespace
+    import agent.llm as llm
+    calls = []
+
+    def create(**kw):
+        calls.append(kw)
+        if "temperature" in kw:
+            raise llm.BadRequestError("temperature is not supported", body=None,
+                                      response=httpx.Response(400, request=httpx.Request("POST", "http://x")))
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))])
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(llm, "client", lambda config: fake_client)
+    monkeypatch.setenv(llm.CONFIGS["gemini"]["model_env"], "m")
+    assert llm.complete("gemini", [{"role": "user", "content": "q"}])["text"] == "{}"
+    assert len(calls) == 2 and "rejected temperature" in capsys.readouterr().err

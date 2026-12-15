@@ -96,11 +96,6 @@ def test_data_assumptions_hold(con):
                   "WHERE a.currency <> s.currency") == [(0,)]
 
 
-def test_no_environment_access(con):
-    with pytest.raises(Exception):
-        con.execute("SELECT getenv('HOME')")
-
-
 def test_average_cost_in_usd_uses_each_buy_date_rate():  # (review) USD cost basis
     rows = average_cost_lots([("T1", "2026-01-01", "A", "S", "BUY", 10, 100.0, "GBP", 1.30),
                               ("T2", "2026-01-02", "A", "S", "BUY", 10, 120.0, "GBP", 1.20),

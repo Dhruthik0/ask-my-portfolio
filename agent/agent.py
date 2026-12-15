@@ -153,8 +153,9 @@ RULES
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
   is: never add, average or recompute return_pct across rows or from its parts. The dollar gain over the period is
   v_end_usd - v_start_usd - net_flow_usd from the same row.
-- Realized gains come from realized_gains: answer with gain_usd and also select gain_usd_at_sale_fx, so both readings show.
-  Unrealized gains come from holdings(d) (unrealized_gain_usd).
+- Realized gains come from realized_gains: answer with gain_usd and also select gain_usd_at_sale_fx, so both readings show;
+  when the security's own currency is asked, answer with gain (named gain_local, with currency).
+  Unrealized gains come from holdings(d) (unrealized_gain_usd, or unrealized_gain in the security's own currency).
 - Fees, dividends, interest, deposits and withdrawals come from txn_clean filtered by type; amounts are positive.
   The only type values are {", ".join(f"'{t}'" for t in TXN_TYPES)}.
   Fees by account group by account_id and currency, so the CHF fee T0127 shows as its own row with NULL fees_usd.
@@ -166,9 +167,11 @@ RULES
   CHF fee in ACC-3, a EUR account). To convert, USD into EUR or GBP: divide by the rate; EUR or GBP into USD: multiply.
 - For a single total ("all", "total", one account's figure), return one row with no GROUP BY,
   except local-currency amounts, which group by currency.
-  Return one row per account, owner, security or sale only when the question asks "by", "each" or "which",
+  Return one row per account, owner, security or sale only when the question asks "by", "each", "every", "per" or "which",
   and then select that id column (account_id, owner, security_id, txn_id or scope) next to the answer.
 - Name USD amount columns ending in _usd and percentage columns ending in _pct, in percent points (x 100: 12.5 means 12.5%).
+  Name local-currency amount columns ending in _local and select currency beside them (GROUP BY currency); name a
+  converted amount after its currency (total_eur, total_gbp).
   Do not round; code formats the numbers.
 - Never wrap an answer in coalesce(..., 0): a missing value must stay NULL.
 - Do not use current_date, now() or today().
@@ -279,31 +282,40 @@ def run_sql(sql):
     return columns, [[json_safe(v) for v in row] for row in rows[:MAX_ROWS]], len(rows) > MAX_ROWS
 
 
+# A value read through an FX rate: only then can an _eur/_gbp/_chf column hold a currency other than the row's own.
+FX_READ = re.compile(r"\bfx_(?:on|rates)\b", re.I)
+
+
+def has_unit(column):
+    return column.lower()[-4:] in ("_usd", "_eur", "_gbp", "_chf", "_pct")
+
+
 def format_value(value, column, unit=True):
-    """unit=False leaves off a currency read from the name (fees_eur) when the rows name their own currency."""
     if value is None:
         return "n/a"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
     name = column.lower()
     words = name.split("_")
-    is_rate = "rate" in words or FX_PAIR.fullmatch(name) or (words[0] == "fx" and all(w in CURRENCY_CODES for w in words[1:]))
+    pair = FX_PAIR.fullmatch(name) or (words[0] == "fx" and all(w in CURRENCY_CODES for w in words[1:]))
+    is_rate = "rate" in words or (pair and abs(value) < 10)  # every rate here is 0.7 to 1.4; gbp_usd = 142,583.91 is an amount
     if is_rate and not name.endswith("_pct"):  # an FX rate such as EURUSD 1.0632, not an amount
         return f"{value:,.4f}"
     text = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
-    if name.endswith("_usd") or (unit and name[-4:] in ("_eur", "_gbp", "_chf")):
+    if unit and name[-4:] in ("_usd", "_eur", "_gbp", "_chf"):  # the model's stated unit; local sums are named _local
         return f"{text} {name[-3:].upper()}"
     if column.lower().endswith("_pct"):
         return text + "%"
     return text
 
 
-def row_labels(columns, rows, i):
+def row_labels(columns, rows, i, unit=True):
     """What names each row, e.g. "ACC-3", "ACC-3 CHF" or "ACC-2 2026-01-07": its id and date columns, else its other
     text. A period_start or period_end date only echoes the question. In a list, a column with the same value in every row names
     nothing and is left out; a single row's scope 'ALL' (the whole portfolio) is left out too."""
     single = len(rows) == 1
-    keep = [j for j in range(len(columns)) if j != i and (single or len({row[j] for row in rows}) > 1)]
+    keep = [j for j in range(len(columns)) if j != i and (single or len({row[j] for row in rows}) > 1
+            or (columns[j].lower() == "currency" and not (unit and has_unit(columns[i]))))]  # "2 GBP: 80.57": the only unit there
 
     def names_row(j, v):
         if isinstance(v, str) and ISO_DATE.match(v):
@@ -322,12 +334,16 @@ def row_labels(columns, rows, i):
     return labels
 
 
-def format_answer(columns, rows, column, truncated):
+def format_answer(columns, rows, column, truncated, sql=""):
     i = columns.index(column)
     shown = rows[:10]
     parts = []
-    unit = "currency" not in [c.lower() for c in columns]
-    for row, label in zip(shown, row_labels(columns, shown, i)):
+    name = column.lower()
+    currencies = {str(row[k]).lower() for row in rows for k, c in enumerate(columns) if c.lower() == "currency"}
+    # fees_eur beside a CHF row, with no FX rate read, is a local sum named after the account, not euros
+    unit = name[-4:] not in ("_eur", "_gbp", "_chf") or not currencies - {name[-3:]} or bool(FX_READ.search(code_only(sql)))
+    labels = row_labels(columns, shown, i, unit)
+    for row, label in zip(shown, labels):
         text = format_value(row[i], column, unit)
         # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
         parts.append((f"{text}: {label}" if isinstance(row[i], str) else f"{label}: {text}") if label else text)
@@ -336,8 +352,14 @@ def format_answer(columns, rows, column, truncated):
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
     ends = {row[j] for row in rows for j, c in enumerate(columns) if c.lower() == "period_end"} - {None}
     if str(LAST_DATE) in ends:  # "Q4 2026" was cut short at the data end, or ran to it
-        note = (f"(measured to {LAST_DATE}, the last day of data)" if len(ends) == 1
-                else f"(rows ending {LAST_DATE} are measured to the last day of data)")
+        j = [c.lower() for c in columns].index("period_end")
+        cut = [label for row, label in zip(shown, labels) if row[j] == str(LAST_DATE)]
+        if len(ends) == 1:
+            note = f"(measured to {LAST_DATE}, the last day of data)"
+        elif cut and all(cut) and len(rows) <= len(shown):  # every row ending then is shown, with a name
+            note = f"({', '.join(cut)} measured to {LAST_DATE}, the last day of data)"
+        else:
+            note = f"(rows ending {LAST_DATE} are measured to the last day of data)"
         answer += ("; " if len(rows) > 1 else " ") + note  # its own list item on the page, not part of the last row
     return answer
 
@@ -347,8 +369,12 @@ def clean_text(text, fallback, question=""):
     those must come from the rows."""
     text = text.strip() if isinstance(text, str) else ""
     years = DATA_YEARS | set(YEAR.findall(question or ""))
-    rest = YEAR.sub(lambda m: "" if m.group() in years else m.group(), ALLOWED_DIGITS.sub("", text))
-    return text if text and not re.search(r"\d", rest) else fallback
+
+    def has_figure(part):
+        return re.search(r"\d", YEAR.sub(lambda m: "" if m.group() in years else m.group(), ALLOWED_DIGITS.sub("", part)))
+
+    # A clause with a figure is dropped, not the whole text: "across all 4 accounts; T0127 is left out" keeps the note.
+    return " ".join(p for p in re.split(r"(?<=[.;!?])\s+", text) if p and not has_figure(p)) or fallback
 
 
 def empty_reason(sql, rows):
@@ -411,7 +437,7 @@ def ask(question, config=None):
         if all(row[i] is None for row in rows):  # also true when there are no rows
             result.update(refused=True, reason=empty_reason(sql, rows))
         else:
-            result["answer"] = format_answer(columns, rows, column, truncated)
+            result["answer"] = format_answer(columns, rows, column, truncated, sql)
             result["explanation"] = clean_text(obj.get("explanation"), FALLBACK_EXPLANATION, question) + COVERAGE_NOTE
         break
     result["latency_ms"] = round((time.perf_counter() - started) * 1000)
