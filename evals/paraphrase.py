@@ -324,6 +324,17 @@ def ask_one(text, kind, want, config, no_match):
     return rec
 
 
+def load():
+    """The saved results. A run started on older code may be mid-write (it wrote in place), so a half-written file
+    is read again after a moment."""
+    for _ in range(50):
+        try:
+            return json.loads(RESULTS_JSON.read_text()) if RESULTS_JSON.exists() else {}
+        except json.JSONDecodeError:
+            time.sleep(0.1)
+    return json.loads(RESULTS_JSON.read_text())
+
+
 def main():
     from agent.agent import NO_MATCH
     from agent.llm import CONFIGS, available
@@ -336,7 +347,6 @@ def main():
     want = expected()
     order = {(qid, v): i for i, (qid, _, texts) in enumerate(QUESTIONS) for v in range(len(texts))}
     configs = [c for c in (args.configs or available()) if c in available()]
-    load = lambda: json.loads(RESULTS_JSON.read_text()) if RESULTS_JSON.exists() else {}
     for c in configs:
         model = os.getenv(CONFIGS[c]["model_env"])
         key = f"{c}: {model}"  # one entry per provider and model, so two runs can share the file
@@ -356,7 +366,9 @@ def main():
             saved = load()
             saved[key] = {"model": model, "date": date.today().isoformat(),
                           "records": sorted(done.values(), key=lambda r: order[(r["id"], r["variant"])])}
-            RESULTS_JSON.write_text(json.dumps(saved, indent=1, default=str) + "\n")
+            tmp = RESULTS_JSON.with_name(f".{RESULTS_JSON.name}.{os.getpid()}")
+            tmp.write_text(json.dumps(saved, indent=1, default=str) + "\n")
+            os.replace(tmp, RESULTS_JSON)  # atomic: another run never reads a half-written file
         recs = list(done.values())
         print(f"[{key}] {sum(r['correct'] for r in recs)}/{len(recs)} correct\n")
     write_markdown(load())
