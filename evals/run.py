@@ -4,6 +4,7 @@ Run: python -m evals.run [--configs gemini,groq] [--limit N]
 Results for each model are kept in results.json, so one model can be rerun without the others.
 """
 import argparse
+import hashlib
 import json
 import os
 import statistics
@@ -11,12 +12,14 @@ import time
 from datetime import date
 from pathlib import Path
 
-from agent.agent import ask
+from agent.agent import SYSTEM_PROMPT, ask
 from agent.llm import CONFIGS, PROVIDER_ERRORS, available
 
 HERE = Path(__file__).resolve().parent
 RESULTS_JSON = HERE / "results.json"
 RESULTS_MD = HERE / "RESULTS.md"
+# Saved answers are kept only for the same prompt and views; anything else starts that model over.
+PROMPT_STAMP = hashlib.sha256((SYSTEM_PROMPT + (HERE.parent / "agent" / "views.sql").read_text()).encode()).hexdigest()[:12]
 
 
 def matches(got, want):
@@ -46,7 +49,7 @@ def run_one(question, expected, config):
     """Ask one question on one model. Never raises: a provider failure is recorded as a wrong answer."""
     record = {"id": question["id"], "config": config, "correct": False, "answer": None, "refused": False,
               "reason": None, "error": None, "sql": None, "latency_ms": None, "tokens_in": 0, "tokens_out": 0,
-              "cost_usd": None, "attempts": 0}
+              "cost_usd": None, "attempts": 0, "columns": [], "rows": [], "answer_column": None}
     try:
         result = ask(question["question"], config)
     except PROVIDER_ERRORS as e:  # rate limit, quota, network: keep going with the next question
@@ -55,7 +58,8 @@ def run_one(question, expected, config):
     except Exception as e:  # a bug in the agent: also recorded, and counted as an agent error
         record["error"] = f"agent: {type(e).__name__}: {e}"[:300]
         return record
-    for key in ("answer", "refused", "reason", "error", "sql", "latency_ms", "tokens_in", "tokens_out", "cost_usd", "attempts"):
+    for key in ("answer", "refused", "reason", "error", "sql", "latency_ms", "tokens_in", "tokens_out", "cost_usd", "attempts",
+                "columns", "rows", "answer_column"):  # rows are kept so a saved answer can be scored again
         record[key] = result.get(key)
     record["correct"] = score(question["type"], expected, result)
     return record
@@ -87,11 +91,22 @@ def summarize(config, records, questions):
     }
 
 
-def merge_records(saved_entry, model, records, questions):
-    """New answers replace old ones by question id, so a partial rerun keeps the rest; a different model starts over."""
-    old = {r["id"]: r for r in (saved_entry or {}).get("records", [])} if (saved_entry or {}).get("model") == model else {}
+def merge_records(saved_entry, model, prompt, records, questions):
+    """New answers replace old ones by question id, so a partial rerun keeps the rest. A different model or a changed
+    prompt starts over: answers from an older prompt say nothing about this one."""
+    same = (saved_entry or {}).get("model") == model and (saved_entry or {}).get("prompt") == prompt
+    old = {r["id"]: r for r in (saved_entry or {}).get("records", [])} if same else {}
     old.update({r["id"]: r for r in records})
     return [old[q["id"]] for q in questions if q["id"] in old]
+
+
+def rescore(records, questions, expected):
+    """Score saved answers again against the current expected answers, so a changed answer key cannot leave stale
+    ticks. An answer saved before rows were kept cannot be checked and counts as wrong."""
+    kinds = {q["id"]: q["type"] for q in questions}
+    for r in records:
+        r["correct"] = r.get("columns") is not None and score(kinds[r["id"]], expected[r["id"]], r)
+    return records
 
 
 def cell_text(r):
@@ -164,11 +179,13 @@ def main():
             r = run_one(q, expected[q["id"]], c)
             records.append(r)
             print(f"[{c}] {n:2}/{len(questions[: args.limit])} {q['id']:3} {'✓' if r['correct'] else '✗'}  {cell_text(r)[:90]}")
-        saved[c] = {"model": model, "date": date.today().isoformat(),
-                    "records": merge_records(saved.get(c), model, records, questions)}
-        RESULTS_JSON.write_text(json.dumps(saved, indent=2) + "\n")
-        s = summarize(c, saved[c]["records"], questions)
+        saved[c] = {"model": model, "prompt": PROMPT_STAMP, "date": date.today().isoformat(),
+                    "records": merge_records(saved.get(c), model, PROMPT_STAMP, records, questions)}
+        RESULTS_JSON.write_text(json.dumps(saved, indent=2, default=str) + "\n")
+        s = summarize(c, rescore(saved[c]["records"], questions, expected), questions)
         print(f"[{c}] {s['correct']}/{s['total']} correct\n")
+    for entry in saved.values():  # models not rerun this time are scored against the current answers too
+        rescore(entry["records"], questions, expected)
     write_markdown(saved, questions)
     print(f"wrote {RESULTS_MD}")
 
