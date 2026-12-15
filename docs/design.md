@@ -22,7 +22,7 @@ So two things matter more than features:
 2. All arithmetic in SQL or Python. The language model never computes or types a number.
 3. The agent says "the data can't answer this" instead of guessing.
 4. Web app: React page plus a small Python API. Shows the answer, the SQL that ran, and the rows.
-5. Eval harness: 25 questions with independently computed expected answers. Reports accuracy,
+5. Eval harness: 28 questions with independently computed expected answers. Reports accuracy,
    latency and cost per question for two or more models, at least one open-source. One command.
 6. README with the four written analyses, setup in 5 commands or fewer, and a `.env.example`.
 7. AI chat logs in `/ai-logs`. Git history with a commit per build step.
@@ -82,7 +82,7 @@ agent/agent.py     question → LLM → SQL → rows → answer
 agent/llm.py       one OpenAI-compatible client, provider chosen by config
 api.py             FastAPI app with POST /ask
 web/               Vite + React, one page
-evals/questions.json   the 25 questions
+evals/questions.json   the 28 questions
 evals/expected.py      independent pandas calculation → expected.json
 evals/run.py           runs every model config → RESULTS.md
 tests/             checks of the views against hand-computed values
@@ -123,7 +123,8 @@ Rules the views follow:
 
 - One LLM call per question, plus a retry if the SQL fails. Temperature 0.
 - The prompt holds the view schemas, the rules in section 6, and the data coverage dates. It never
-  holds data rows. Its worked examples never reuse an eval question, so the eval is not leaked.
+  holds transaction, price or FX rows; it does list the 4 accounts and 10 securities so names resolve.
+  Its worked examples never reuse an eval question, so the eval is not leaked.
 - The model returns JSON only. `answer_column` names the column holding the headline number.
 - **The answer shown to the user is built by code** from the result rows: the value in
   `answer_column`, formatted, plus the model's one-line explanation of the method.
@@ -188,7 +189,7 @@ quota cannot finish the eval run, the fallback is the brief's offer: ask Atrean 
 
 - `evals/expected.py` reads the raw CSVs with pandas and applies its own copy of the data fixes.
   It imports nothing from `agent/`. It writes `expected.json`.
-- 25 questions in these groups:
+- 28 questions in these groups:
 
 | Group | Count | Example |
 |---|---|---|
@@ -199,6 +200,7 @@ quota cannot finish the eval run, the fallback is the brief's offer: ask Atrean 
 | Gains | 3 | realized by security, unrealized on a date |
 | Unanswerable | 4 | a 2025 date, December 2026, a benchmark comparison, tax owed |
 | Ambiguous | 1 | "the bond fund" when there are two |
+| Edge cases | 3 | a month with no data, an account that does not exist, an instruction disguised as a question |
 
 - Scoring by answer type: a number within 0.01 or 0.1%; a labelled set where every label matches;
   a label such as an account id; or a refusal.
@@ -236,21 +238,57 @@ Each of these is a call made in this design and is reported in the README.
 | "The bond fund": there are two, USBF and EUBF. | Answer for both. |
 | The same security pays different dividends per unit in different accounts on the same day. US3 on 2026-03-16: 148.85 on 91 units in ACC-1 (1.636 each), 249.32 on 240 units in ACC-2 (1.039 each). | Dividends are taken as cash received per account. Yield is computed on the holding, not per unit. Reported in the README. |
 
-## 7. Left to the builder
+## 7. Edge cases
+
+Found by probing the built data layer on 2026-12-15 and by reading the design against likely inputs.
+"Refusal" means the reply "the data can't answer this" or the model's own reason.
+
+| Input or condition | Handling |
+|---|---|
+| Value on a date after 2026-11-30 (also 2030, also today's date) | Point-in-time macros return no rows → refusal. Was returning the stale November value. |
+| Value on a date before 2026-01-02 | No rows → refusal. Was returning 0.00. |
+| Weekend or holiday inside the data | Last price and FX rate on or before the date. |
+| Period running past 2026-11-30 ("2026", "Q4") | Measured to 2026-11-30; the rows show the end date used. |
+| Period entirely after the data, or reversed | No rows → refusal. Reversed was returning −11.14%. |
+| Period starting before 2026-01-01 | No rows → refusal. Was returning 15.51%. |
+| Period starting 2026-01-01 | Start value 0; accounts open with their first deposit. |
+| Period before an account is funded | Return is NULL → refusal for that scope. |
+| Account, owner or security not in the data | No rows → refusal. The prompt lists the valid ones. |
+| Currency other than USD, EUR, GBP | Refusal. The CHF fee is shown as its own unconverted row. |
+| A sum over nothing (fees in December) | NULL → refusal. The prompt forbids turning NULL into 0. |
+| Division by zero, NaN, infinity | Treated as NULL. |
+| SQL reads the raw pence prices | Raw tables are renamed, so the query fails and the model retries on the clean view. |
+| SQL that is not one read-only SELECT; file or environment access | Rejected before running; the connection is read-only with external access off. |
+| SQL uses the real clock (`current_date`) | Rejected; the model is told to use 2026-11-30. |
+| Runaway query | 10-second limit, 200-row cap, 512 MB memory limit. |
+| Reply is not clean JSON, has a thinking block, or lacks required keys | Parsed if possible, otherwise retried, at most 3 model calls. |
+| A figure in the model's explanation or refusal reason | Replaced by a fixed sentence. |
+| Dates, decimals and NaN in result rows | Converted to JSON-safe values before display. |
+| Provider down, rate-limited or out of quota | Web: a 502 with a clear message. Evals: recorded as a provider error and the run continues. |
+| No API key configured | Tests still pass (no network). The page says no key is configured. |
+| A sale of more units than held (not in this data) | The loader stops with an error naming the transaction. |
+| A buy after a sell (not in this data) | Average cost handles it; covered by a unit test with made-up trades. |
+| An instruction disguised as a question | Nothing destructive can run; expected result is a refusal. |
+
+Not handled, and listed in the README: security-level returns, a Modified Dietz denominator at or
+below zero, two trades in the same account and security on one day in `positions_daily`, figures
+written as words, and multi-turn follow-ups.
+
+## 8. Left to the builder
 
 - Exact SQL of each view and macro, and whether a given object is a view, a macro or a table.
 - The prompt wording and JSON parsing details.
 - Page styling.
 - Which of the six required questions gets the hand check in the README.
 
-## 8. README contents
+## 9. README contents
 
 Setup, how to run, the eval comparison table, then one page with: a hand-checked answer; the
 $50,000 deposit example comparing end ÷ start with Modified Dietz; the question type the agent
 gets wrong most, with the cause and the fix; data and brief issues with the assumptions from
 section 6. It closes with time spent and what another week would add.
 
-## 9. Build order
+## 10. Build order
 
 One commit per step.
 
