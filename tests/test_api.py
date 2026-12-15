@@ -44,3 +44,10 @@ def test_provider_failure_502(client, monkeypatch):
     monkeypatch.setattr("api.ask", boom)
     r = client.post("/ask", json={"question": "hi"})
     assert r.status_code == 502 and "rate limited" in r.json()["detail"]
+
+
+def test_agent_bug_is_500_not_a_provider_failure(client, monkeypatch):  # (review)
+    def bug(q, c=None): raise AttributeError("'int' object has no attribute 'strip'")
+    monkeypatch.setattr("api.ask", bug)
+    r = client.post("/ask", json={"question": "hi"})
+    assert r.status_code == 500 and "provider" not in r.json()["detail"]

@@ -34,7 +34,8 @@ def test_three_failures_is_error_not_refusal(monkeypatch):
     assert r["error"] and not r["refused"] and r["answer"] is None
 
 
-@pytest.mark.parametrize("sql", ["DROP TABLE lots", "SELECT 1; SELECT 2", "COPY lots TO 'x.csv'", "  delete from lots"])
+@pytest.mark.parametrize("sql", ["DROP TABLE lots", "SELECT 1; SELECT 2", "COPY lots TO 'x.csv'", "  delete from lots",
+                                 "WITH x AS (SELECT 1) DELETE FROM lots", "EXPLAIN SELECT 1", "CALL pragma_version()", "", "-- only a comment"])
 def test_check_sql_rejects(sql):   # Review Focus 3
     with pytest.raises(ValueError): check_sql(sql)
 
@@ -93,8 +94,8 @@ def test_think_block_and_stray_braces(monkeypatch):
     fake(monkeypatch, '<think>maybe {"x": 1} or {broken</think>\n' + GOOD); assert ask("q")["attempts"] == 1
 
 
-def test_leading_comments_are_stripped():
-    assert check_sql("-- total\n/* x */ SELECT 1;") == "SELECT 1"
+def test_comments_and_a_trailing_semicolon_are_accepted():
+    assert agent.run_sql(check_sql("-- total\n/* x */ SELECT 1 AS a; -- done"))[1] == [[1]]
 
 
 @pytest.mark.parametrize("sql", ["SELECT current_date", "SELECT * FROM account_value(today())", "SELECT now()"])
@@ -112,7 +113,8 @@ def test_nan_answer_is_refusal(monkeypatch):
 
 
 def test_value_after_the_data_ends_is_refusal(monkeypatch):      # needs Step 0
-    fake(monkeypatch, GOOD.replace("2026-09-30", "2026-12-31")); assert ask("q")["refused"]
+    fake(monkeypatch, GOOD.replace("2026-09-30", "2026-12-31")); r = ask("q")
+    assert r["refused"] and r["reason"] == "The data covers only 2026-01-02 to 2026-11-30."
 
 
 def test_refusal_reason_with_a_figure_is_replaced(monkeypatch):
@@ -140,3 +142,80 @@ def test_prompt_says_weekend_dates_are_valid():  # eval run 1: a model refused 2
 
 def test_prompt_separates_totals_from_breakdowns():  # eval run 1: a model listed per-security rows for a total
     assert "a single total" in agent.SYSTEM_PROMPT.lower()
+
+
+# --- findings from the code review ---
+@pytest.mark.parametrize("empty", ["null", '""', "false"])
+def test_empty_cannot_answer_next_to_sql_runs_the_sql(monkeypatch, empty):  # JSON-mode models send every key
+    fake(monkeypatch, GOOD[:-1] + f', "cannot_answer": {empty}}}')
+    r = ask("q"); assert r["answer"] == "1,011,411.53 USD" and not r["refused"]
+
+
+def test_reply_without_sql_or_reason_retries(monkeypatch):
+    fake(monkeypatch, '{"cannot_answer": null}', GOOD); r = ask("q")
+    assert r["attempts"] == 2 and r["answer"] == "1,011,411.53 USD"
+
+
+def test_non_text_explanation_is_replaced(monkeypatch):  # "explanation": 5 crashed with a 502
+    fake(monkeypatch, GOOD.replace('"Sum of securities and cash across all accounts."', "5"))
+    r = ask("q"); assert r["answer"] == "1,011,411.53 USD" and r["explanation"].startswith("Computed by the SQL")
+
+
+def test_one_row_answer_names_what_it_is(monkeypatch):  # "Which account..." showed only "1.76%"
+    fake(monkeypatch, '{"sql": "SELECT scope AS account_id, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', '
+                      'DATE \'2026-09-30\') WHERE scope LIKE \'ACC-%\' ORDER BY return_pct DESC LIMIT 1", "answer_column": "return_pct", "explanation": "x"}')
+    assert ask("Which account had the highest return in Q3 2026?")["answer"] == "ACC-3: 1.76%"
+
+
+def test_whole_portfolio_scope_is_not_a_label(monkeypatch):
+    fake(monkeypatch, '{"sql": "SELECT scope, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
+                      'WHERE scope = \'ALL\'", "answer_column": "return_pct", "explanation": "x"}')
+    assert ask("q")["answer"] == "-4.05%"
+
+
+def test_labels_use_ids_not_names_or_dates(monkeypatch):
+    fake(monkeypatch, '{"sql": "SELECT security_id, name, asset_class, yield_pct, period_end FROM dividend_yield(DATE \'2026-01-01\', '
+                      'DATE \'2026-11-30\') WHERE asset_class = \'bond\' ORDER BY yield_pct DESC", "answer_column": "yield_pct", "explanation": "x"}')
+    assert ask("q")["answer"] == "EUBF: 3.21%; USBF: 2.77%"
+
+
+def test_nothing_in_a_period_inside_the_data_says_so(monkeypatch):  # "fees in Q1" was "can't answer"
+    fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\' '
+                      'AND date BETWEEN DATE \'2026-01-01\' AND DATE \'2026-03-31\'", "answer_column": "fees_usd", "explanation": "x"}')
+    r = ask("fees in Q1 2026?"); assert r["refused"] and r["reason"] == "No matching records in the data for this period."
+
+
+def test_unconverted_value_is_not_reported_as_no_records(monkeypatch):  # the CHF fee exists but has no USD value
+    fake(monkeypatch, '{"sql": "SELECT txn_id, amount, amount_usd AS fee_usd FROM txn_clean WHERE txn_id = \'T0127\' '
+                      'AND date >= DATE \'2026-01-01\'", "answer_column": "fee_usd", "explanation": "x"}')
+    assert ask("q")["reason"] == "The data can't answer this."
+
+
+def test_default_config_without_a_key_falls_back(monkeypatch):  # /configs and /ask disagreed
+    monkeypatch.setenv("DEFAULT_CONFIG", "gemini")
+    monkeypatch.setattr(agent, "available", lambda: ["groq"])
+    fake(monkeypatch, GOOD); assert ask("q")["config"] == "groq"
+
+
+def test_no_new_model_call_after_the_time_limit(monkeypatch):  # 429 retries could spin for minutes
+    monkeypatch.setattr(agent, "DEADLINE_SECONDS", 0)
+    fake(monkeypatch, "not json", GOOD); r = ask("q")
+    assert r["attempts"] == 1 and "time limit" in r["error"]
+
+
+def test_explanation_years_must_be_in_the_question_or_the_data(monkeypatch):  # "sold 1953 units" passed as a year
+    fake(monkeypatch, GOOD.replace("Sum of securities and cash across all accounts.", "Sold 1953 units."))
+    assert ask("q")["explanation"].startswith("Computed by the SQL")
+    fake(monkeypatch, GOOD.replace("Sum of securities and cash across all accounts.", "Compared 2025 with 2026."))
+    assert ask("2025 vs now?")["explanation"].startswith("Compared 2025 with 2026.")
+
+
+@pytest.mark.parametrize("sql", ["SELECT 'a;b' AS s", "SELECT 1 AS a; -- done", "FROM accounts SELECT account_id",
+                                 "(SELECT 1 AS a)", "SELECT 'as of now (latest)' AS note"])
+def test_check_sql_accepts_valid_selects(sql):  # each cost a retry before
+    assert check_sql(sql)
+
+
+def test_prompt_rules_from_the_review():
+    p = agent.SYSTEM_PROMPT
+    assert "percent points" in p and "currency column" in p and "gain_usd_at_sale_fx" in p

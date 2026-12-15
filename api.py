@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, StringConstraints
 
 from agent.agent import ask  # importing builds the database, so the first question is not slow
-from agent.llm import available
+from agent.llm import PROVIDER_ERRORS, available
 
 app = FastAPI(title="Ask My Portfolio")
 
@@ -29,5 +29,7 @@ def ask_question(body: Question):
         raise HTTPException(400, f"Unknown or unconfigured model {body.config!r}. Configured: {available() or 'none'}.")
     try:
         return ask(body.question, body.config)
-    except Exception as e:  # the model provider failed: rate limit, quota, network, missing key
+    except PROVIDER_ERRORS as e:  # rate limit, quota, network, missing key
         raise HTTPException(502, f"The model provider failed: {e}") from e
+    except Exception as e:  # a bug in the agent, not the provider
+        raise HTTPException(500, f"Agent error: {type(e).__name__}: {e}") from e

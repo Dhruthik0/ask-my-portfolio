@@ -4,6 +4,7 @@ import sys
 from functools import cache
 
 from dotenv import load_dotenv
+import openai
 from openai import BadRequestError, OpenAI
 
 load_dotenv()
@@ -36,6 +37,11 @@ CONFIGS = {
 }
 
 
+# Errors that mean the model provider failed (rate limit, quota, network) or is not configured (a missing key
+# raises RuntimeError below); anything else is a bug in the agent.
+PROVIDER_ERRORS = (openai.APIError, RuntimeError)
+
+
 def available():
     """Configs that have both an API key and a model name set."""
     return [name for name, c in CONFIGS.items() if os.getenv(c["key_env"]) and os.getenv(c["model_env"])]
@@ -47,7 +53,7 @@ def client(config):
     key = os.getenv(c["key_env"])
     if not key:
         raise RuntimeError(f"{c['key_env']} is not set: add it to .env (see .env.example)")
-    return OpenAI(base_url=c["base_url"], api_key=key, timeout=60, max_retries=5)
+    return OpenAI(base_url=c["base_url"], api_key=key, timeout=60, max_retries=2)
 
 
 def complete(config, messages):

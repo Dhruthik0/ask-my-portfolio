@@ -20,13 +20,18 @@ from agent.llm import available, complete
 MAX_CALLS = 3
 MAX_ROWS = 200
 TIMEOUT_SECONDS = 10
+DEADLINE_SECONDS = 90  # no new model call after this; a call already running may finish
 NO_DATA = "The data can't answer this."
+NO_MATCH = "No matching records in the data for this period."
 FALLBACK_EXPLANATION = "Computed by the SQL shown below."
 
 # ponytail: one shared connection built at import; each query gets its own cursor, which DuckDB allows across threads
 CON = db.connect()
 FIRST_DATE, LAST_DATE = CON.execute("SELECT * FROM coverage").fetchone()
 COVERAGE_NOTE = f" (Data covers {FIRST_DATE} to {LAST_DATE}.)"
+OUTSIDE = f"The data covers only {FIRST_DATE} to {LAST_DATE}."
+# Years the model's own words may name without a question asking about them: the data years and one either side.
+DATA_YEARS = {str(y) for y in range(FIRST_DATE.year - 1, LAST_DATE.year + 2)}
 ACCOUNTS = CON.execute("SELECT account_id, owner, account_type, currency FROM accounts ORDER BY 1").fetchall()
 SECURITIES = CON.execute("SELECT security_id, name, asset_class, currency FROM securities ORDER BY 1").fetchall()
 
@@ -38,10 +43,12 @@ OBJECTS = [
     ("prices_clean", "prices_clean", "closing price per security and business day, in the security's currency (GB1 already converted from pence)"),
     ("txn_clean", "txn_clean", "every transaction; amount is positive, type gives the direction; amount_usd at the transaction-date rate, NULL when convertible is false (the CHF fee T0127)"),
     ("lots", "lots", "one row per BUY or SELL with running units, cost and average cost"),
-    ("realized_gains", "realized_gains", "one row per sale; gain uses average cost; gain_usd at the sale-date rate"),
+    ("realized_gains", "realized_gains", "one row per sale at average cost; gain in the security's currency; gain_usd = proceeds_usd - cost_usd "
+     "on a USD cost basis (each buy at its own date's rate); gain_usd_at_sale_fx = gain x the sale-date rate"),
     ("positions_daily", "positions_daily", "units and USD value of every held position on every business day"),
     ("coverage", "coverage", "first and last date with data"),
-    ("holdings(d)", "holdings(DATE '2026-06-30')", "positions held at the close of date d; value, cost and unrealized_gain in the security's currency, *_usd at the rate of d"),
+    ("holdings(d)", "holdings(DATE '2026-06-30')", "positions held at the close of date d; value, cost and unrealized_gain in the security's currency; "
+     "value_usd at the rate of d; cost_usd at each buy's own rate; unrealized_gain_usd = value_usd - cost_usd"),
     ("cash(d)", "cash(DATE '2026-06-30')", "cash per account at the close of d, in the account's currency and in USD"),
     ("breakdown(d)", "breakdown(DATE '2026-06-30')", "USD value per account and asset_class (equity, bond, cash) at d"),
     ("account_value(d)", "account_value(DATE '2026-06-30')", "per account at d: securities_usd + cash_usd = total_usd"),
@@ -115,7 +122,7 @@ OBJECTS (only these exist; there are no other tables)
 
 RULES
 - Pass dates as DATE 'YYYY-MM-DD'. Quarters: Q1 = Jan 1 to Mar 31, Q2 = Apr 1 to Jun 30, Q3 = Jul 1 to Sep 30, Q4 = Oct 1 to Dec 31.
-- "Today", "now" and "latest" mean {LAST_DATE}. "Last quarter" means Q3 2026. "2026" or "this year" means 2026-01-01 to {LAST_DATE}.
+- "Today", "now" and "latest" mean {LAST_DATE}; say "as of {LAST_DATE}" in the explanation. "Last quarter" means Q3 2026. "2026" or "this year" means 2026-01-01 to {LAST_DATE}.
 - Weekend and holiday dates inside the data are valid: the macros use the last business day on or before them.
 - A value on a date outside {FIRST_DATE} to {LAST_DATE} cannot be answered. A period that runs past {LAST_DATE} is measured to
   {LAST_DATE}: select period_end so the end used is shown. A period starting before 2026-01-01 cannot be answered.
@@ -124,15 +131,19 @@ RULES
 - Equity share = equity value / (securities + cash) x 100 from breakdown(d), as equity_share_pct. Also select the share of
   securities only (equity / (equity + bond) x 100) as equity_share_of_securities_pct.
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals.
-- Realized gains come from realized_gains (gain_usd). Unrealized gains come from holdings(d) (unrealized_gain_usd).
+- Realized gains come from realized_gains: answer with gain_usd and also select gain_usd_at_sale_fx, so both readings show.
+  Unrealized gains come from holdings(d) (unrealized_gain_usd).
 - Fees, dividends, interest, deposits and withdrawals come from txn_clean filtered by type; amounts are positive.
-  Fee answers group by account_id and currency so the unconverted CHF fee shows as its own row with NULL fees_usd.
-- Dividend yield uses dividend_yield(start, end). "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
-- Report amounts in USD unless the question asks for the account's own currency.
+  Fees by account group by account_id and currency, so the CHF fee T0127 shows as its own row with NULL fees_usd.
+  A single fee total leaves T0127 out (it has no USD rate): say so in the explanation.
+- Dividend yield uses dividend_yield(start, end), pooled over every account holding the security; there is no
+  per-account yield, so use cannot_answer for one. "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
+- Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
 - For a single total ("all", "total", one account's figure), return one row with no GROUP BY.
   Return one row per account, owner, security or sale only when the question asks "by", "each" or "which",
   and then select that id column (account_id, owner, security_id, txn_id or scope) next to the answer.
-- Name USD amount columns ending in _usd and percentage columns ending in _pct. Do not round; code formats the numbers.
+- Name USD amount columns ending in _usd and percentage columns ending in _pct, in percent points (x 100: 12.5 means 12.5%).
+  Do not round; code formats the numbers.
 - Never wrap an answer in coalesce(..., 0): a missing value must stay NULL.
 - Do not use current_date, now() or today().
 - Use cannot_answer when the question needs dates outside the data, an account, security or currency that does not exist,
@@ -145,9 +156,14 @@ EXAMPLES
 SYSTEM_PROMPT = _build_prompt()
 
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
-CLOCK = re.compile(r"\b(current_date|current_timestamp)\b|\b(today|now)\s*\(", re.I)
+STRING_LITERAL = re.compile(r"'(?:[^']|'')*'")
+DATE_LITERAL = re.compile(r"'(\d{4}-\d{2}-\d{2})'")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
+YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+CLOCK = re.compile(r"\b(current_date|current_time|current_timestamp|localtime|localtimestamp)\b"
+                   r"|\b(today|now|get_current_date|get_current_time|get_current_timestamp|transaction_timestamp)\s*\(", re.I)
 ALLOWED_DIGITS = re.compile(
-    r"\d{4}-\d{2}-\d{2}|\bQ[1-4]\b|\b(?:19|20)\d{2}\b|\bACC-\d+\b|\bT\d{4}\b|\b(?:"
+    r"\d{4}-\d{2}-\d{2}|\bQ[1-4]\b|\bACC-\d+\b|\bT\d{4}\b|\b(?:"
     + "|".join(re.escape(s) for s, *_ in SECURITIES) + r")\b",
     re.I,
 )
@@ -168,23 +184,13 @@ def parse_reply(text):
 
 
 def check_sql(sql):
-    """Allow exactly one read-only SELECT. Returns the SQL without leading comments or a trailing ';'."""
-    s = sql.strip()
-    while s.startswith(("--", "/*")):
-        if s.startswith("--"):
-            s = s.partition("\n")[2].lstrip()
-        else:
-            s = s.partition("*/")[2].lstrip()
-    s = s.rstrip()
-    if s.endswith(";"):
-        s = s[:-1].rstrip()
-    if ";" in s:
-        raise ValueError("Send exactly one SQL statement.")
-    if not re.match(r"(select|with)\b", s, re.I):
-        raise ValueError("The SQL must be a single SELECT (or WITH ... SELECT) statement.")
-    if CLOCK.search(s):
+    """Allow exactly one read-only SELECT, as DuckDB's own parser reads it. A syntax error raises duckdb.ParserException."""
+    statements = duckdb.extract_statements(sql)
+    if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+        raise ValueError("Send exactly one SELECT (or WITH ... SELECT) statement.")
+    if CLOCK.search(STRING_LITERAL.sub("''", sql)):
         raise ValueError(f"Do not use the current date or time; the latest data date is DATE '{LAST_DATE}'.")
-    return s
+    return sql.strip()
 
 
 def json_safe(value):
@@ -229,33 +235,54 @@ def format_value(value, column):
     return text
 
 
+def row_labels(columns, rows, i):
+    """What names each row, e.g. "ACC-3" or "ACC-3 CHF": its id columns, else its other text.
+    In a list, a column with the same value in every row names nothing and is left out; so is the scope 'ALL'."""
+    keep = [j for j in range(len(columns)) if j != i and (len(rows) == 1 or len({row[j] for row in rows}) > 1)]
+    is_id = lambda j: columns[j].lower().endswith("_id") or columns[j].lower() in ("scope", "currency", "asset_class", "type")
+    labels = []
+    for row in rows:
+        cells = [(j, row[j]) for j in keep if row[j] is not None and not (columns[j].lower() == "scope" and row[j] == "ALL")]
+        ids = [str(v) for j, v in cells if is_id(j)]
+        texts = [v for j, v in cells if isinstance(v, str) and not ISO_DATE.match(v)]
+        labels.append(" ".join(ids or texts or ([] if len(rows) == 1 else [str(v) for j, v in cells][:1])))
+    return labels
+
+
 def format_answer(columns, rows, column, truncated):
     i = columns.index(column)
-    if len(rows) == 1:
-        return format_value(rows[0][i], column)
-    parts = []
-    for row in rows[:10]:
-        # Label each value with the row's text columns, e.g. "ACC-3 CHF"; else with the first other column.
-        labels = [str(v) for j, v in enumerate(row) if j != i and isinstance(v, str)]
-        if not labels:
-            labels = [str(v) for j, v in enumerate(row) if j != i][:1]
-        value = format_value(row[i], column)
-        parts.append(f"{' '.join(labels)}: {value}" if labels else value)
+    shown = rows[:10]
+    parts = [f"{label}: {format_value(row[i], column)}" if label else format_value(row[i], column)
+             for row, label in zip(shown, row_labels(columns, shown, i))]
     answer = "; ".join(parts)
     if len(rows) > 10:
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
     return answer
 
 
-def clean_text(text, fallback):
-    """The model's own words may name dates and ids, but no figures: those must come from the rows."""
-    text = (text or "").strip()
-    return text if text and not re.search(r"\d", ALLOWED_DIGITS.sub("", text)) else fallback
+def clean_text(text, fallback, question=""):
+    """The model's own words may name dates, ids and years from the question or the data, but no figures:
+    those must come from the rows."""
+    text = text.strip() if isinstance(text, str) else ""
+    years = DATA_YEARS | set(YEAR.findall(question or ""))
+    rest = YEAR.sub(lambda m: "" if m.group() in years else m.group(), ALLOWED_DIGITS.sub("", text))
+    return text if text and not re.search(r"\d", rest) else fallback
+
+
+def empty_reason(sql, rows):
+    """Why the answer column has no value: the row exists but its figure is missing (the CHF fee has no USD rate),
+    the question's dates fall outside the data, or nothing matched inside it (no fees in Q1)."""
+    dates = DATE_LITERAL.findall(sql)
+    if any(v is not None for row in rows for v in row) or not dates:
+        return NO_DATA
+    return NO_MATCH if f"{FIRST_DATE.year}-01-01" <= min(dates) <= str(LAST_DATE) else OUTSIDE
 
 
 def ask(question, config=None):
     started = time.perf_counter()
-    config = config or os.getenv("DEFAULT_CONFIG") or next(iter(available()), None)
+    names = available()
+    default = os.getenv("DEFAULT_CONFIG")
+    config = config or (default if default in names else next(iter(names), None))
     result = {
         "question": question, "config": config, "refused": False, "reason": None, "error": None,
         "answer": None, "explanation": None, "answer_column": None, "sql": None, "columns": [], "rows": [],
@@ -263,6 +290,9 @@ def ask(question, config=None):
     }
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}]
     for attempt in range(1, MAX_CALLS + 1):
+        if attempt > 1 and time.perf_counter() - started > DEADLINE_SECONDS:
+            result["error"] = f"Stopped at the {DEADLINE_SECONDS} s time limit. Last error: {result['error']}"
+            break
         reply = complete(config, messages)
         result["attempts"] = attempt
         result["tokens_in"] += reply.get("tokens_in") or 0
@@ -271,10 +301,13 @@ def ask(question, config=None):
             result["cost_usd"] = (result["cost_usd"] or 0) + reply["cost_usd"]
         try:
             obj = parse_reply(reply["text"])
-            if "cannot_answer" in obj:
-                result.update(refused=True, reason=clean_text(str(obj["cannot_answer"]), NO_DATA), sql=None, error=None)
+            reason = obj.get("cannot_answer")
+            if reason and str(reason).strip():  # null, "" or false next to a sql means the model can answer
+                result.update(refused=True, reason=clean_text(reason, NO_DATA, question), sql=None, error=None)
                 break
-            result["sql"] = str(obj["sql"])
+            if not isinstance(obj.get("sql"), str) or not obj["sql"].strip():
+                raise ValueError('Reply with a "sql" string, or a non-empty "cannot_answer" reason.')
+            result["sql"] = obj["sql"]
             sql = check_sql(result["sql"])
             result["sql"] = sql
             columns, rows, truncated = run_sql(sql)
@@ -292,10 +325,10 @@ def ask(question, config=None):
         result.update(columns=columns, rows=rows, truncated=truncated, answer_column=column, error=None)
         i = columns.index(column)
         if all(row[i] is None for row in rows):  # also true when there are no rows
-            result.update(refused=True, reason=NO_DATA)
+            result.update(refused=True, reason=empty_reason(sql, rows))
         else:
             result["answer"] = format_answer(columns, rows, column, truncated)
-            result["explanation"] = clean_text(obj.get("explanation"), FALLBACK_EXPLANATION) + COVERAGE_NOTE
+            result["explanation"] = clean_text(obj.get("explanation"), FALLBACK_EXPLANATION, question) + COVERAGE_NOTE
         break
     result["latency_ms"] = round((time.perf_counter() - started) * 1000)
     return result
