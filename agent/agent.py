@@ -152,8 +152,8 @@ RULES
 - A share of the portfolio for any asset class (equity, bond or cash) = that class's value_usd / sum(value_usd) x 100
   over the breakdown(d) rows in scope, as equity_share_pct, bond_share_pct or cash_share_pct.
   breakdown(d) already has the cash rows: never add cash(d) to it, and never use holdings(d) alone for an asset-class share.
-  A security's share of the portfolio = the sum of its holdings(d) value_usd over every account holding it
-  / sum(breakdown(d) value_usd) x 100, as one number.
+  A security's share = its holdings(d) value_usd summed over the accounts in scope / sum(breakdown(d) value_usd)
+  over the same accounts x 100, as one number (for the whole portfolio, all accounts).
   For equity or bond also select its share of securities only (class / (equity + bond) x 100), as
   equity_share_of_securities_pct or bond_share_of_securities_pct.
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
@@ -171,7 +171,8 @@ RULES
 - Dividend yield uses dividend_yield(start, end), pooled over every account holding the security;
   there is no per-account or whole-portfolio yield, so use cannot_answer for those. "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
 - Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
-  USD amounts come from the _usd columns (amount_usd), never from amount, which is in the account's currency.
+  USD amounts come from the _usd columns (amount_usd), never from amount, which is in the transaction's own currency
+  (the currency column).
   Sum local-currency amounts per currency (GROUP BY currency): never add amounts in different currencies (T0127 is a
   CHF fee in ACC-3, a EUR account). To convert, USD into EUR or GBP: divide by the rate; EUR or GBP into USD: multiply.
 - For a single total ("all", "total", one account's figure), return one row with no GROUP BY,
@@ -196,7 +197,6 @@ SYSTEM_PROMPT = _build_prompt()
 
 THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 # A string literal (group 1) or a comment. Checks read the SQL without comments, and the code checks without literals.
-SQL_PARTS = re.compile(r"('(?:[^']|'')*')|(\"(?:[^\"]|\"\")*\")|--[^\n]*|/\*.*?\*/", re.S)  # group 2: a "quoted name"
 DATE_LITERAL = re.compile(r"'(\d{4}-\d{2}-\d{2})'")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
@@ -213,7 +213,7 @@ ALLOWED_DIGITS = re.compile(
 # Every answer must read the data: FROM or JOIN one of the objects, or call data_first()/data_last(). A SELECT of
 # typed-in figures would pass for a computed answer, and a bare name could be a column alias ("13500 AS cash").
 # query('...') runs SQL these checks never see (today() got through); duckdb_settings() shows home and temp paths.
-OTHER_SQL = re.compile(r'\b(?:query|query_table|json_execute_serialized_sql|current_setting|pragma_\w+|duckdb_\w+)"?\s*\(', re.I)
+OTHER_SQL = re.compile(r'\b(?:(?:query|query_table|json_execute_serialized_sql|current_setting)"?\s*\(|(?:pragma|pg|duckdb)_\w+)', re.I)
 DATA_READ = re.compile(r'\b(?:from|join)\s+(?:"?main"?\.)?"?(?:'
                        + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
                        + r")\b|\bdata_(?:first|last)\s*\(", re.I)
@@ -224,12 +224,25 @@ CURRENCY_CODES = ("usd", "eur", "gbp", "chf")
 FX_PAIR = re.compile(r"(?:usd|eur|gbp|chf)_?(?:(?:to|per)_)?(?:usd|eur|gbp|chf)")
 
 
+def strip_sql(sql, literal):
+    """sql with each comment made a space and each string literal passed through literal(), as DuckDB's own tokenizer
+    reads them: a regex misread $$...$$ and E'...' strings, and code hidden behind one got past the checks."""
+    raw, tokens = sql.encode(), duckdb.tokenize(sql)  # token positions count bytes
+    out, last = [], 0
+    for (start, kind), (end, _) in zip(tokens, tokens[1:] + [(len(raw), None)]):
+        if kind in (duckdb.token_type.comment, duckdb.token_type.string_const):
+            end = start + len(raw[start:end].rstrip())
+            out += [raw[last:start].decode(), " " if kind == duckdb.token_type.comment else literal(raw[start:end].decode())]
+            last = end
+    return "".join(out) + raw[last:].decode()
+
+
 def without_comments(sql):
-    return SQL_PARTS.sub(lambda m: m.group(1) or m.group(2) or " ", sql)
+    return strip_sql(sql, lambda s: s)
 
 
 def code_only(sql):
-    return SQL_PARTS.sub(lambda m: "''" if m.group(1) else m.group(2) or " ", sql)
+    return strip_sql(sql, lambda s: "''")
 
 
 def parse_reply(text):
@@ -255,8 +268,8 @@ def check_sql(sql):
     if CLOCK.search(code):
         raise ValueError(f"Do not use the current date or time; the latest data date is DATE '{LAST_DATE}'.")
     if OTHER_SQL.search(code):
-        raise ValueError("Do not use query(), query_table(), json_execute_serialized_sql(), current_setting(), pragma_*() "
-                         "or duckdb_*() functions; read the data objects in the prompt.")
+        raise ValueError("Do not use query(), query_table(), json_execute_serialized_sql(), current_setting(), or any "
+                         "pragma_, pg_ or duckdb_ function or view; read the data objects in the prompt.")
     if not DATA_READ.search(code):
         raise ValueError("Read the answer from the data objects in the prompt; do not type figures into the SQL.")
     return sql.strip()
@@ -414,8 +427,8 @@ def unrated_in_scope(sql, column, rows):
 
 
 def left_out_note(sql, column, rows):
-    if not unrated_in_scope(sql, column, rows):
-        return ""
+    if re.search(r"\bamount_usd\s+is\s+null\b", code_only(sql), re.I) or not unrated_in_scope(sql, column, rows):
+        return ""  # an answer about the unrated rows does not leave them out
     return ("; " if len(rows) > 1 else " ") + f"(leaves out {' and '.join(unrated())}, which has no USD rate)"
 
 

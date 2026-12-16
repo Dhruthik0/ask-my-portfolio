@@ -142,15 +142,18 @@ Rules the views follow:
    outside facts such as a benchmark or tax rules.
 2. If the SQL returns no rows, or a NULL answer in every row, code picks the reply from the SQL's dates:
    "The data covers only 2026-01-02 to 2026-11-30." when they fall outside the data, "No matching records
-   in the data." when nothing matched inside it (fees in Q1, account ACC-9), and "The data can't answer
-   this." when the rows exist but the figure is missing. A NULL in only some rows is shown as `n/a` (the
+   in the data." when nothing matched inside it (fees in Q1, account ACC-9), "Fee T0127, CHF 31.47, has
+   no USD rate." when the missing figure is that fee's, and "The data can't answer this." when the rows
+   exist but the figure is missing for another reason. A NULL in only some rows is shown as `n/a` (the
    unconverted CHF fee).
 
 **SQL safety** (the SQL comes from a model, so it is untrusted input)
 
 - Read-only connection, external file access switched off.
 - One statement, which DuckDB's own parser must classify as a SELECT (so `WITH`, `FROM`-first and a
-  trailing comment all pass), reading at least one data object and not the real clock.
+  trailing comment all pass), reading at least one data object and not the real clock. The checks read
+  past string literals and comments with DuckDB's own tokenizer, so code cannot hide in a `$$...$$` or
+  `E'...'` string.
 - Row cap of 200 and a query timeout.
 
 ### 5.4 API and web page
@@ -239,7 +242,7 @@ Each of these is a call made in this design and is reported in the README.
 | Problem | Handling |
 |---|---|
 | GB1 prices are in pence (close about 1354; trade T0046 at 13.54 per unit). GB2 is in pounds. | Divide GB1 prices by 100. |
-| T0127 is a 31.47 CHF fee in ACC-3, a EUR account. No CHF rate exists. | Not converted. Left out of USD totals and of cash. Shown as its own row. A USD answer it would change says so: code reruns the SQL as if T0127 had a rate and, if the answer moves, adds "(leaves out fee T0127, CHF 31.47, which has no USD rate)". |
+| T0127 is a 31.47 CHF fee in ACC-3, a EUR account. No CHF rate exists. | Not converted. Left out of USD totals and of cash. Shown as its own row. A USD answer built from `amount_usd` that it could change says so: code reruns the SQL as if T0127 had the highest rate in the data and, if the answer moves, adds "(leaves out fee T0127, CHF 31.47, which has no USD rate)". An answer about the unrated rows themselves (`amount_usd IS NULL`) gets no note. Values and cash also leave the fee out, with no note. |
 | "Bond fund's dividend yield in 2025": no 2025 data. | Refuse, and offer 2026 year to date. |
 | "The bond fund": there are two, USBF and EUBF. | Answer for both. |
 | The same security pays different dividends per unit in different accounts on the same day. US3 on 2026-03-16: 148.85 on 91 units in ACC-1 (1.636 each), 249.32 on 240 units in ACC-2 (1.039 each). | Dividends are taken as cash received per account. Yield is computed on the holding, not per unit. Reported in the README. |
@@ -266,7 +269,7 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | A sum over nothing (fees in Q1) | NULL → "No matching records in the data." The prompt forbids turning NULL into 0. |
 | Division by zero, NaN, infinity | Treated as NULL. |
 | SQL reads the raw pence prices | Raw tables are dropped, so the query fails and the model retries on the clean table. |
-| SQL that is not one read-only SELECT; file or environment access; `query()`, `query_table()` or `duckdb_*()` functions | Rejected before running; the connection is read-only with external access off. |
+| SQL that is not one read-only SELECT; file or environment access; `query()`, `query_table()`, `json_execute_serialized_sql()`, `current_setting()`, or any `pragma_`, `pg_` or `duckdb_` function or view | Rejected before running; the connection is read-only with external access off. |
 | SQL uses the real clock (`current_date`) | Rejected; the model is told to use 2026-11-30. |
 | Runaway query | 10-second limit, 200-row cap, 512 MB memory limit. |
 | Reply is not clean JSON, has a thinking block, or lacks required keys | Parsed if possible, otherwise retried, at most 3 model calls. |

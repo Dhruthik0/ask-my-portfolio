@@ -633,8 +633,6 @@ def test_prompt_rules_from_review_8():
     assert "a date or a whole period outside the data" in p             # "October through December" was refused
     assert "a period that only runs past 2026-11-30 is answered to 2026-11-30" in p
     assert "never use holdings(d) alone for an asset-class share" in p   # it also banned "what % is US3?"
-    assert ("A security's share of the portfolio = the sum of its holdings(d) value_usd over every account holding it"
-            " / sum(breakdown(d) value_usd) x 100, as one number") in " ".join(p.split())   # US3 came back as 10.30%; 6.57%
     assert "A single fee total leaves T0127 out (it has no USD rate); the answer notes it." in p
     assert "there is no per-account or whole-portfolio yield, so use cannot_answer for those" in p
 
@@ -680,3 +678,35 @@ def test_a_conversion_date_is_not_the_period(monkeypatch):  # Q2 fees at the Nov
                       'WHERE t.type = \'FEE\' AND t.date BETWEEN DATE \'2026-04-01\' AND DATE \'2026-06-30\' AND f.currency = \'EUR\' '
                       'GROUP BY f.rate", "answer_column": "fees_eur", "explanation": "x"}')
     assert "measured to" not in ask("q")["answer"]
+
+
+# --- findings from review round 9 ---
+def test_prompt_rules_from_review_9():
+    p = " ".join(agent.SYSTEM_PROMPT.split())
+    assert ("A security's share = its holdings(d) value_usd summed over the accounts in scope / sum(breakdown(d) value_usd)"
+            " over the same accounts x 100, as one number (for the whole portfolio, all accounts)") in p  # US3 in ACC-1 read 79.26%, not 48.38%
+    assert "never from amount, which is in the transaction's own currency (the currency column)" in p  # T0127 is CHF in a EUR account
+
+
+@pytest.mark.parametrize("sql", ["SELECT $$'$$ AS a, current_setting('secret_directory') AS b, $$'$$ AS c FROM accounts LIMIT 1",
+                                 "SELECT E'\\'' AS a, today() AS d, E'\\'' AS c FROM accounts",
+                                 "SELECT name, setting FROM accounts, pg_settings",
+                                 "SELECT path FROM accounts, duckdb_databases"])
+def test_literals_and_views_cannot_hide_settings_or_the_clock(sql):  # $$ and E'' strings fooled the regex; views need no "("
+    with pytest.raises(ValueError, match="current date|query"):
+        check_sql(sql)
+
+
+def test_literals_and_comments_are_read_as_duckdb_reads_them():  # DuckDB counts bytes: "é" is two
+    assert agent.code_only("SELECT $$é'$$ AS a -- it's\nFROM t") == "SELECT '' AS a  \nFROM t"
+    assert agent.without_comments("SELECT E'\\'' AS a /* x' */ FROM t") == "SELECT E'\\'' AS a   FROM t"
+
+
+@pytest.mark.parametrize("sql, column, answer", [
+    ("SELECT txn_id, account_id, type, currency FROM txn_clean WHERE amount_usd IS NULL", "txn_id", "T0127"),
+    ("SELECT count(*) AS n FROM txn_clean WHERE amount_usd IS NULL", "n", "1")])
+def test_an_answer_about_the_unrated_rows_has_no_left_out_note(monkeypatch, sql, column, answer):  # it said it left out T0127
+    import json
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    text = ask("q")["answer"]
+    assert text.startswith(answer) and "leaves out" not in text
