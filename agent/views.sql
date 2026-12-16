@@ -35,7 +35,7 @@ WITH last_lot AS (
     SELECT account_id, security_id,
            max_by(units_after, (date, txn_id)) AS units,
            max_by(cost_after, (date, txn_id)) AS cost,
-           max_by(cost_usd_after, (date, txn_id)) AS cost_usd
+           max_by(cost_after_usd, (date, txn_id)) AS cost_usd
     FROM lots WHERE date <= CAST(d AS DATE) GROUP BY account_id, security_id
 )
 SELECT l.account_id, a.owner, l.security_id, s.asset_class, s.currency, l.units, l.cost, l.cost_usd, p.price,
@@ -82,13 +82,13 @@ USING (account_id);
 
 -- One row per sale, at average cost (see db.average_cost_lots); gain is in the security's currency.
 -- gain_usd = proceeds_usd - cost_usd: proceeds at the sale-date rate, cost at each buy's own rate (USD cost basis).
--- gain_usd_at_sale_fx = gain x the sale-date rate: the same sale without the currency move on the cost.
+-- gain_at_sale_fx_usd = gain x the sale-date rate: the same sale without the currency move on the cost.
 CREATE VIEW realized_gains AS
 SELECT l.txn_id, l.date, l.account_id, a.owner, l.security_id, l.units,
        l.amount AS proceeds, l.avg_cost, l.units * l.avg_cost AS cost,
        l.realized_gain AS gain, l.currency,
        l.amount * f.rate_to_usd AS proceeds_usd, l.units * l.avg_cost_usd AS cost_usd,
-       l.realized_gain_usd AS gain_usd, l.realized_gain * f.rate_to_usd AS gain_usd_at_sale_fx
+       l.realized_gain_usd AS gain_usd, l.realized_gain * f.rate_to_usd AS gain_at_sale_fx_usd
 FROM lots l
 JOIN accounts a USING (account_id)
 ASOF JOIN fx_rates f ON l.currency = f.currency AND l.date >= f.date

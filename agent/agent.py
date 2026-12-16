@@ -11,7 +11,6 @@ import os
 import re
 import threading
 import time
-from collections import Counter
 from functools import cache
 
 import duckdb
@@ -50,7 +49,7 @@ OBJECTS = [
     ("txn_clean", "txn_clean", "every transaction; amount is positive, type gives the direction; amount_usd at the transaction-date rate, NULL when convertible is false (the CHF fee T0127)"),
     ("lots", "lots", "one row per BUY or SELL with running units, cost and average cost"),
     ("realized_gains", "realized_gains", "one row per sale at average cost; gain in the security's currency; gain_usd = proceeds_usd - cost_usd "
-     "on a USD cost basis (each buy at its own date's rate); gain_usd_at_sale_fx = gain x the sale-date rate"),
+     "on a USD cost basis (each buy at its own date's rate); gain_at_sale_fx_usd = gain x the sale-date rate"),
     ("positions_daily", "positions_daily", "units and USD value of every held position on every business day"),
     ("coverage", "coverage", "first and last date with data"),
     ("fx_on(d)", "fx_on(DATE '2026-05-31')", "rate = USD per one unit of the currency on d, or on the last business day before it "
@@ -169,7 +168,7 @@ RULES
   v_end_usd - v_start_usd - net_flow_usd from the same row.
   Returns are measured in USD only: for a return in another currency, reply
   {{"cannot_answer": "Returns are measured in USD only."}}
-- Realized gains come from realized_gains: answer with gain_usd and also select gain_usd_at_sale_fx, so both readings show;
+- Realized gains come from realized_gains: answer with gain_usd and also select gain_at_sale_fx_usd, so both readings show;
   when the security's own currency is asked, answer with gain (named gain_local, with currency).
   Unrealized gains come from holdings(d) (unrealized_gain_usd, or unrealized_gain in the security's own currency).
 - Fees, dividends, interest, deposits and withdrawals come from txn_clean filtered by type; amounts are positive.
@@ -344,7 +343,7 @@ def format_value(value, column, unit=True, usd_return=False):
     if unit and name[-4:] in ("_usd", "_eur", "_gbp", "_chf"):  # the model's stated unit; local sums are named _local
         return f"{text} {name[-3:].upper()}"
     if column.lower().endswith("_pct"):  # a Modified Dietz return is in USD: ACC-3 made 1.76% in USD and lost 1.13% in EUR
-        return text + ("% in USD" if usd_return and "return" in name else "%")
+        return text + ("% in USD" if usd_return and "return" in name and not set(words) & {"eur", "gbp", "chf"} else "%")
     return text
 
 
@@ -376,16 +375,16 @@ def row_labels(columns, rows, i, unit=True, picked=False, usd_return=False):
     return labels
 
 
-def format_answer(columns, rows, column, truncated, sql=""):
+def format_answer(columns, rows, column, truncated, sql="", limit=10):
     i = columns.index(column)
-    shown = rows[:10]
+    shown = rows[:limit]
     parts = []
     name = column.lower()
     currencies = {str(row[k]).lower() for row in rows for k, c in enumerate(columns) if c.lower() == "currency"}
     # fees_eur beside a CHF row, with no FX rate read, is a local sum named after the account, not euros
     unit = name[-4:] not in ("_eur", "_gbp", "_chf") or not currencies - {name[-3:]} or bool(FX_READ.search(code_only(sql)))
     code = code_only(sql)
-    usd_return = bool(re.search(r"\bmodified_dietz\s*\(", code, re.I))
+    usd_return = bool(re.search(r"\bmodified_dietz\s*\(", code, re.I)) and not re.search(r"\bprice", code, re.I)  # a price change is local
     picked = bool(re.search(r"\b(?:limit|qualify|arg_min|arg_max|min_by|max_by)\b", code, re.I))  # "which currency..."
     labels = row_labels(columns, shown, i, unit, picked, usd_return)
     # one named security's own price, cost or gain: "52.90 EUR", though the model left the currency out (groq did, rule or not)
@@ -398,7 +397,7 @@ def format_answer(columns, rows, column, truncated, sql=""):
         # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
         parts.append((f"{text}: {label}" if isinstance(row[i], str) else f"{label}: {text}") if label else text)
     answer = "; ".join(parts)
-    if len(rows) > 10:
+    if len(rows) > len(shown):
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
     ends = {row[j] for row in rows for j, c in enumerate(columns) if c.lower() == "period_end"} - {None}
     # "interest in Q4 2026" summed to 2026-12-31 with no period_end column: the data stops at 2026-11-30 all the same
@@ -425,38 +424,37 @@ def unrated():
     return [f"{t.lower()} {i}, {c} {a:,.2f}" for i, t, c, a in rows]
 
 
-def unrated_in_scope(sql, column, rows):
-    """Would the answer change if T0127 had a USD rate? A USD sum skips it without a word, so rerun the SQL as if it
-    had the highest rate in the data: a real rate, so it cannot top a ranking or pass a threshold it never could.
-    Counts and local-currency sums never change."""
-    if not unrated() or not re.search(r"\bamount_usd\b", code_only(sql), re.I):
-        return False
-    change = answer_change(sql, column, rows, "SELECT * REPLACE (coalesce(amount_usd, amount * "
-                                                "(SELECT max(rate_to_usd) FROM main.fx_rates)) AS amount_usd) FROM main.txn_clean")
-    return bool(change and any(change))
+# T0127 at the highest rate in the data: a real rate, so it cannot top a ranking or pass a threshold it never could
+RATED = ("SELECT * REPLACE (coalesce(amount_usd, amount * (SELECT max(rate_to_usd) FROM main.fx_rates)) AS amount_usd, "
+         "true AS convertible) FROM main.txn_clean")
 
 
-def answer_change(sql, column, rows, txn_clean):
-    """Run the SQL again with txn_clean swapped for the SELECT given (merged into the model's own WITH clause if it has
-    one). Returns the answer-column values (as reprs) the swap takes away and adds, or None when the SQL cannot run."""
-    sql = without_comments(sql).strip()
+def rerun(sql, column, txn_clean):
+    """The answer as it would read, every row of it, with txn_clean swapped for the SELECT given (merged into the
+    model's own WITH clause if it has one); None when the SQL cannot run that way."""
+    code = without_comments(sql).strip()
     shadow = f"txn_clean AS ({txn_clean})"
-    head = re.match(r"with\s+(?:recursive\s+)?", sql, re.I)
+    head = re.match(r"with\s+(?:recursive\s+)?", code, re.I)
     try:
-        columns, probed, _ = run_sql(f"{sql[:head.end()]}{shadow}, {sql[head.end():]}" if head else f"WITH {shadow} {sql}")
-        i = columns.index(column)
+        columns, rows, truncated = run_sql(f"{code[:head.end()]}{shadow}, {code[head.end():]}" if head else f"WITH {shadow} {code}")
+        return format_answer(columns, rows, column, truncated, sql, limit=None)
     except Exception:  # ponytail: a probe that cannot run counts as no change, so no note
         return None
-    key = lambda v: repr(round(v, 6) if isinstance(v, float) else v)  # a sum's 16th digit is not a change
-    before, after = Counter(key(r[i]) for r in rows), Counter(key(r[i]) for r in probed)
-    return before - after, after - before
 
 
-def left_out_note(sql, column, rows):
-    if not unrated_in_scope(sql, column, rows):
-        return ""
-    gone = answer_change(sql, column, rows, "SELECT * FROM main.txn_clean WHERE amount_usd IS NOT NULL")
-    if gone and set(gone[0]) - {"None"}:  # without the unrated rows a figure goes too (their id, their count): the answer reports them
+def rated_answer(columns, rows, column, truncated, sql):
+    """The answer as if T0127 had a USD rate, or None when a rate would not change it. A USD sum skips T0127 without
+    a word. The answers are compared as they read: every row, figures to the cent, labels and order (a ranking)."""
+    if not unrated() or not re.search(r"\b(?:amount_usd|convertible)\b", code_only(sql), re.I):
+        return None
+    rated = rerun(sql, column, RATED)
+    return None if rated is None or rated == format_answer(columns, rows, column, truncated, sql, limit=None) else rated
+
+
+def left_out_note(columns, rows, column, truncated, sql):
+    rated = rated_answer(columns, rows, column, truncated, sql)
+    # the same whether T0127 is rated or gone: the answer is about the unrated rows themselves (their id, their count)
+    if rated is None or rerun(sql, column, "SELECT * FROM main.txn_clean WHERE amount_usd IS NOT NULL") == rated:
         return ""
     return ("; " if len(rows) > 1 else " ") + f"(leaves out {' and '.join(unrated())}, which has no USD rate)"
 
@@ -493,6 +491,7 @@ def empty_reason(sql, rows):
 
 def ask(question, config=None):
     started = time.perf_counter()
+    question = question.encode("utf-8", "replace").decode()  # a lone surrogate (broken pasted text) would break the JSON reply
     names = available()
     default = os.getenv("DEFAULT_CONFIG")
     config = config or (default if default in names else next(iter(names), None))
@@ -538,9 +537,10 @@ def ask(question, config=None):
         result.update(columns=columns, rows=rows, truncated=truncated, answer_column=column, error=None)
         i = columns.index(column)
         if all(row[i] is None for row in rows):  # also true when there are no rows
-            result.update(refused=True, reason=unrated_reason() if unrated_in_scope(sql, column, rows) else empty_reason(sql, rows))
+            result.update(refused=True, reason=unrated_reason() if rated_answer(columns, rows, column, truncated, sql) is not None
+                          else empty_reason(sql, rows))
         else:
-            result["answer"] = format_answer(columns, rows, column, truncated, sql) + left_out_note(sql, column, rows)
+            result["answer"] = format_answer(columns, rows, column, truncated, sql) + left_out_note(columns, rows, column, truncated, sql)
             result["explanation"] = clean_text(obj.get("explanation"), FALLBACK_EXPLANATION, question) + COVERAGE_NOTE
         break
     result["latency_ms"] = round((time.perf_counter() - started) * 1000)

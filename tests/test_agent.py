@@ -224,7 +224,7 @@ def test_check_sql_accepts_valid_selects(sql):  # each cost a retry before
 
 def test_prompt_rules_from_the_review():
     p = agent.SYSTEM_PROMPT
-    assert "percent points" in p and "currency column" in p and "gain_usd_at_sale_fx" in p
+    assert "percent points" in p and "currency column" in p and "gain_at_sale_fx_usd" in p
 
 
 # --- findings from review round 2 ---
@@ -705,7 +705,8 @@ def test_literals_and_comments_are_read_as_duckdb_reads_them():  # DuckDB counts
 
 @pytest.mark.parametrize("sql, column, answer", [
     ("SELECT txn_id, account_id, type, currency FROM txn_clean WHERE amount_usd IS NULL", "txn_id", "T0127"),
-    ("SELECT count(*) AS n FROM txn_clean WHERE amount_usd IS NULL", "n", "1")])
+    ("SELECT count(*) AS n FROM txn_clean WHERE amount_usd IS NULL", "n", "1"),
+    ("SELECT count(*) AS n FROM txn_clean WHERE NOT convertible", "n", "1")])
 def test_an_answer_about_the_unrated_rows_has_no_left_out_note(monkeypatch, sql, column, answer):  # it said it left out T0127
     import json
     fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
@@ -781,8 +782,82 @@ def test_a_lone_surrogate_from_the_model_cannot_break_the_reply(monkeypatch):  #
     ("SELECT units FROM holdings(DATE '2026-06-30') WHERE security_id = 'EU1' AND account_id = 'ACC-3'", "units", None),
     ("SELECT value_usd AS value FROM holdings(DATE '2026-06-30') WHERE security_id = 'EU1' AND account_id = 'ACC-3'", "value", None),
     ("SELECT p.price * f.rate AS price FROM price_on(DATE '2026-07-15') p, fx_on(DATE '2026-07-15') f "
-     "WHERE p.security_id = 'EU1' AND f.currency = 'EUR'", "price", None)])
+     "WHERE p.security_id = 'EU1' AND f.currency = 'EUR'", "price", None),
+    ("SELECT security_id, price FROM price_on(DATE '2026-07-15') WHERE security_id IN ('EU1', 'GB2')", "price", None)])
 def test_a_local_price_of_one_security_shows_its_currency(monkeypatch, sql, column, answer):  # groq left EUR out, rule or not
     fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
     text = ask("q")["answer"]
     assert text == answer if answer else not re.search(r"EUR|GBP", text)  # units, USD values and converted prices get no EUR
+
+
+# --- findings from review round 11 ---
+def test_no_view_column_hides_its_currency_mid_name():  # gain_usd_at_sale_fx showed as "5,075.14 GBP"
+    for sig, call, about in agent.OBJECTS:
+        names = [r[0] for r in agent.CON.execute(f"DESCRIBE SELECT * FROM {call}").fetchall()]
+        assert not [n for n in names if re.search(r"_(?:usd|eur|gbp|chf)_", n)], sig
+
+
+@pytest.mark.parametrize("sql, column, answer", [
+    ("SELECT gain_at_sale_fx_usd FROM realized_gains WHERE security_id = 'GB2'", "gain_at_sale_fx_usd", "5,075.14 USD"),
+    ("SELECT currency, gain_at_sale_fx_usd FROM realized_gains WHERE security_id = 'GB2'", "gain_at_sale_fx_usd", "5,075.14 USD"),
+    ("SELECT cost_after_usd FROM lots WHERE account_id = 'ACC-4' AND security_id = 'GB1' ORDER BY date DESC LIMIT 1",
+     "cost_after_usd", "121,340.61 USD")])
+def test_a_usd_figure_from_a_view_shows_usd(monkeypatch, sql, column, answer):  # the gain in pounds is 4,368.72
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    assert ask("q")["answer"] == answer
+
+
+@pytest.mark.parametrize("sql, column", [
+    ("SELECT account_id, sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' GROUP BY account_id "
+     "ORDER BY fees_usd DESC", "account_id"),
+    ("SELECT account_id FROM txn_clean WHERE type = 'FEE' GROUP BY account_id ORDER BY sum(amount_usd) DESC", "account_id"),
+    ("SELECT account_id, rank() OVER (ORDER BY sum(amount_usd) DESC) AS fee_rank FROM txn_clean WHERE type = 'FEE' "
+     "GROUP BY account_id ORDER BY fee_rank", "fee_rank"),
+    ("SELECT sum(amount_usd) / count(*) AS avg_fee_usd FROM txn_clean WHERE type = 'FEE'", "avg_fee_usd"),  # counted, not summed
+    ("SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' AND convertible", "fees_usd"),
+    ("SELECT txn_id, amount_usd AS fee_usd FROM txn_clean WHERE type = 'FEE' ORDER BY date, txn_id", "fee_usd")])  # 13th of 13
+def test_an_answer_t0127_could_change_says_it_leaves_it_out(monkeypatch, sql, column):  # ACC-3 tops the fees at a CHF rate over 1.161
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    assert ask("q")["answer"].endswith(T0127_NOTE)
+
+
+def test_the_same_question_gives_the_same_answer_every_time(monkeypatch):  # a LIMIT with no ORDER BY drew a stray note 18 times in 60
+    reply = json.dumps({"sql": "SELECT account_id, sum(amount_usd) AS interest_usd FROM txn_clean WHERE type = 'INTEREST' "
+                               "GROUP BY account_id LIMIT 2", "answer_column": "interest_usd", "explanation": "x"})
+    answers = set()
+    for _ in range(30):
+        fake(monkeypatch, reply)
+        answers.add(ask("q")["answer"])
+    assert len(answers) == 1 and "leaves out" not in answers.pop()
+
+
+def test_a_sums_last_digit_is_not_a_change(monkeypatch):  # one fee total came back as 1386.736314 and 1386.7363140000002
+    real = agent.run_sql
+    def noisy(sql):
+        columns, rows, truncated = real(sql)
+        if sql.startswith("WITH txn_clean AS"):  # the T0127 probes
+            rows = [[v + 1e-9 if isinstance(v, float) else v for v in row] for row in rows]
+        return columns, rows, truncated
+    monkeypatch.setattr(agent, "run_sql", noisy)
+    fake(monkeypatch, json.dumps({"sql": "SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' "
+                                         "AND account_id = 'ACC-1'", "answer_column": "fees_usd", "explanation": "x"}))
+    assert "leaves out" not in ask("q")["answer"]
+
+
+@pytest.mark.parametrize("sql, column", [
+    ("SELECT (b.price / a.price - 1) * 100 AS eu1_return_pct, d.return_pct FROM modified_dietz(DATE '2026-07-01', "
+     "DATE '2026-09-30') d, price_on(DATE '2026-09-30') b JOIN price_on(DATE '2026-06-30') a USING (security_id) "
+     "WHERE d.scope = 'ACC-3' AND b.security_id = 'EU1'", "eu1_return_pct"),  # a euro price change beside a return
+    ("SELECT return_pct AS return_eur_pct FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope = 'ACC-3'",
+     "return_eur_pct"),  # named for another currency
+    ("SELECT scope AS account_id, 100.0 * v_end_usd / sum(v_end_usd) OVER () AS weight_pct "
+     "FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope <> 'ALL'", "weight_pct")])  # a share
+def test_in_usd_is_said_only_of_a_usd_return(monkeypatch, sql, column):
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    text = ask("q")["answer"]
+    assert "%" in text and "in USD" not in text
+
+
+def test_a_lone_surrogate_in_the_question_cannot_break_the_reply(monkeypatch):  # the page sends JSON.stringify of broken text
+    fake(monkeypatch, GOOD)
+    json.dumps(ask("total \ud800 value"), ensure_ascii=False).encode("utf-8")

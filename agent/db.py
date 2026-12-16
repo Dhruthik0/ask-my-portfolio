@@ -60,7 +60,7 @@ def build(db_path, data_dir=HERE.parent / "data"):
     con.execute(
         "CREATE TABLE lots (txn_id VARCHAR, date DATE, account_id VARCHAR, security_id VARCHAR, type VARCHAR, "
         "units DOUBLE, amount DOUBLE, currency VARCHAR, units_after DOUBLE, cost_after DOUBLE, "
-        "avg_cost DOUBLE, realized_gain DOUBLE, cost_usd_after DOUBLE, avg_cost_usd DOUBLE, realized_gain_usd DOUBLE)"
+        "avg_cost DOUBLE, realized_gain DOUBLE, cost_after_usd DOUBLE, avg_cost_usd DOUBLE, realized_gain_usd DOUBLE)"
     )
     con.executemany(f"INSERT INTO lots VALUES ({', '.join(['?'] * 15)})", average_cost_lots(trades))
     con.execute((HERE / "views.sql").read_text())
@@ -76,7 +76,8 @@ def connect(db_path=None):
         db_path = os.path.join(folder, "portfolio.duckdb")
         build(db_path)
     con = duckdb.connect(str(db_path), read_only=True, config={  # set later, their errors still named a folder in the user's home
-        "allow_persistent_secrets": False, "autoinstall_known_extensions": False, "autoload_known_extensions": False})
+        "allow_persistent_secrets": False, "autoinstall_known_extensions": False, "autoload_known_extensions": False,
+        "threads": 1})  # one thread: the same query returns its rows in the same order every time
     con.execute("SET enable_external_access = false")
     con.execute("SET memory_limit = '512MB'")
     con.execute("SET lock_configuration = true")

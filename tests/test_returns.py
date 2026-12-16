@@ -61,7 +61,7 @@ def test_period_before_any_deposit_has_null_return(con):
 
 
 def test_usd_gains_use_cost_at_the_buy_date_rate(con):  # (review) USD cost basis; the old reading stays as a column
-    usd, at_sale_fx = q(con, "SELECT sum(gain_usd), sum(gain_usd_at_sale_fx) FROM realized_gains")[0]
+    usd, at_sale_fx = q(con, "SELECT sum(gain_usd), sum(gain_at_sale_fx_usd) FROM realized_gains")[0]
     assert usd == A(13022.04) and at_sale_fx == A(13737.81)
     assert q(con, "SELECT count(*) FROM realized_gains WHERE abs(gain_usd - (proceeds_usd - cost_usd)) > 0.005") == [(0,)]
     got = dict(q(con, "SELECT account_id, sum(unrealized_gain_usd) FROM holdings(DATE '2026-11-30') GROUP BY 1"))
