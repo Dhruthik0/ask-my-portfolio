@@ -145,7 +145,9 @@ WITH flows AS (
 SELECT scope,
        sum(v_start) AS v_start_usd, sum(v_end) AS v_end_usd,
        sum(net_flow) AS net_flow_usd, sum(weighted_flow) AS weighted_flow_usd,
-       (sum(v_end) - sum(v_start) - sum(net_flow)) / nullif(sum(v_start) + sum(weighted_flow), 0) * 100 AS return_pct,
+       -- a denominator at or below zero (withdrawals larger than the capital at work) has no meaningful return
+       (sum(v_end) - sum(v_start) - sum(net_flow))
+         / CASE WHEN sum(v_start) + sum(weighted_flow) > 0 THEN sum(v_start) + sum(weighted_flow) END * 100 AS return_pct,
        any_value(end_used) AS period_end
 FROM scoped GROUP BY scope;
 

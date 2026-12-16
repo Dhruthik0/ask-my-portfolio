@@ -127,3 +127,23 @@ def test_build_works_from_a_folder_with_a_quote(tmp_path):  # (review 2) the pat
     data = tmp_path / "o'brien"
     shutil.copytree(Path(__file__).parent.parent / "data", data)
     db.build(tmp_path / "x.duckdb", data)
+
+
+# --- findings from review round 7 ---
+def test_settings_are_locked_and_memory_is_capped(con):  # nothing failed when these were dropped
+    import duckdb
+    with pytest.raises(Exception): con.execute("SET memory_limit = '8GB'")
+    ref = duckdb.connect(); ref.execute("SET memory_limit = '512MB'")
+    assert con.execute("SELECT current_setting('memory_limit')").fetchone() == ref.execute("SELECT current_setting('memory_limit')").fetchone()
+
+
+def test_a_negative_dietz_denominator_gives_no_return(tmp_path):  # nullif caught only exactly zero
+    data = tmp_path / "data"
+    shutil.copytree(Path(__file__).parent.parent / "data", data)
+    tx = data / "transactions.csv"
+    tx.write_text(tx.read_text().rstrip("\n") + "\nT9999,2026-07-01,ACC-1,WITHDRAWAL,,,10000000,USD\n")
+    db.build(tmp_path / "x.duckdb", data)
+    row = db.connect(tmp_path / "x.duckdb").execute(
+        "SELECT return_pct, v_start_usd + weighted_flow_usd FROM modified_dietz(DATE '2026-07-01', DATE '2026-07-31') "
+        "WHERE scope = 'ACC-1'").fetchone()
+    assert row[1] < 0 and row[0] is None

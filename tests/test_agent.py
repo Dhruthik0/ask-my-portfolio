@@ -91,8 +91,9 @@ def test_some_null_answers_are_not_a_refusal(monkeypatch):   # (review) the CHF 
 
 
 # --- edge cases ---
-def test_think_block_and_stray_braces(monkeypatch):
-    fake(monkeypatch, '<think>maybe {"x": 1} or {broken</think>\n' + GOOD); assert ask("q")["attempts"] == 1
+def test_think_block_and_stray_braces(monkeypatch):  # (review 7) the draft now has "sql", so it must be stripped, not skipped
+    draft = '{"sql": "SELECT 1", "answer_column": "x", "explanation": "x"}'
+    fake(monkeypatch, f'<think>maybe {draft} or {{broken</think>\n' + GOOD); assert ask("q")["attempts"] == 1
 
 
 def test_comments_and_a_trailing_semicolon_are_accepted():
@@ -538,3 +539,89 @@ def test_a_dropped_temperature_is_logged(monkeypatch, capsys):  # it was dropped
     monkeypatch.setenv(llm.CONFIGS["gemini"]["model_env"], "m")
     assert llm.complete("gemini", [{"role": "user", "content": "q"}])["text"] == "{}"
     assert len(calls) == 2 and "rejected temperature" in capsys.readouterr().err
+
+
+# --- findings from review round 7 ---
+def test_prompt_rules_from_review_7():
+    p = agent.SYSTEM_PROMPT
+    assert "A share of the portfolio for any asset class (equity, bond or cash)" in p   # p42: bonds had no rule (7.05%, 15.53%)
+    assert "breakdown(d) already has the cash rows: never add cash(d) to it" in p
+    assert "Returns are measured in USD only" in p        # "ACC-3's return in euros" would get the USD figure
+    assert "USD amounts come from the _usd columns (amount_usd), never from amount" in p   # sum(amount) AS deposits_usd
+
+
+@pytest.mark.parametrize("sql", ["SELECT * FROM accounts, (SELECT * FROM query('SELECT today() AS d'))",
+                                 "SELECT * FROM accounts, query_table('accounts')",
+                                 'SELECT * FROM accounts, "duckdb_settings"()'])
+def test_sql_that_runs_other_sql_or_reads_settings_is_refused(sql):  # query() hid today(); settings showed home paths
+    with pytest.raises(ValueError, match="query"): check_sql(sql)
+
+
+def test_a_sum_running_past_the_data_says_where_it_stops(monkeypatch):  # "Interest in Q4 2026?" had no note
+    fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS interest_usd FROM txn_clean WHERE type = \'INTEREST\' '
+                      'AND date BETWEEN DATE \'2026-10-01\' AND DATE \'2026-12-31\'", "answer_column": "interest_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "2,632.12 USD (measured to 2026-11-30, the last day of data)"
+
+
+def test_one_row_with_a_unit_drops_the_currency_label(monkeypatch):  # p36 showed "EUR: 4,834.91 USD"
+    fake(monkeypatch, '{"sql": "SELECT currency, sum(gain_usd) AS gain_usd FROM realized_gains WHERE security_id = \'EU2\' '
+                      'GROUP BY currency", "answer_column": "gain_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "3,076.56 USD"
+
+
+def test_explanations_may_name_half_years_and_indexes():  # "H1 2026" and "FTSE 100" were read as figures
+    assert agent.clean_text("Return for H1 2026 from modified_dietz.", "f") == "Return for H1 2026 from modified_dietz."
+    assert agent.clean_text("The data has no S&P 500 or FTSE 100 prices.", "f") == "The data has no S&P 500 or FTSE 100 prices."
+
+
+def test_cost_comes_from_the_list_prices_and_a_model_may_have_none(monkeypatch):  # (review 7) no test of the formula;
+    from types import SimpleNamespace                                               # a config without prices raised KeyError
+    import agent.llm as llm
+    reply = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=2_000_000),
+                            choices=[SimpleNamespace(message=SimpleNamespace(content="{}"))])
+    monkeypatch.setattr(llm, "client", lambda config: SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: reply))))
+    monkeypatch.setenv(llm.CONFIGS["gemini"]["model_env"], "m")
+    c = llm.CONFIGS["gemini"]
+    assert llm.complete("gemini", [])["cost_usd"] == pytest.approx(c["price_in"] + 2 * c["price_out"])
+    monkeypatch.setitem(llm.CONFIGS, "x", {"base_url": "http://x", "key_env": "X_KEY", "model_env": "X_MODEL"})
+    monkeypatch.setenv("X_MODEL", "m")
+    assert llm.complete("x", [])["cost_usd"] is None
+
+
+def test_the_returns_rule_gives_the_reason_to_show():  # Gemini showed the user "use cannot_answer and say so"
+    assert '{"cannot_answer": "Returns are measured in USD only."}' in agent.SYSTEM_PROMPT
+
+
+def test_a_sum_to_the_data_end_says_so(monkeypatch):  # the model ended Q4 at 2026-11-30 itself, and no note showed
+    fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS interest_usd FROM txn_clean WHERE type = \'INTEREST\' '
+                      'AND date BETWEEN DATE \'2026-10-01\' AND DATE \'2026-11-30\'", "answer_column": "interest_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "2,632.12 USD (measured to 2026-11-30, the last day of data)"
+
+
+T0127_NOTE = "(leaves out fee T0127, CHF 31.47, which has no USD rate)"
+
+
+def test_a_usd_fee_total_names_the_fee_it_leaves_out(monkeypatch):  # Groq's total said nothing about T0127
+    fake(monkeypatch, '{"sql": "SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\'", '
+                      '"answer_column": "fees_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "1,386.74 USD " + T0127_NOTE
+
+
+def test_a_fee_list_and_a_with_query_name_it_too(monkeypatch):
+    fake(monkeypatch, '{"sql": "SELECT account_id, sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\' '
+                      'GROUP BY account_id ORDER BY account_id", "answer_column": "fees_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "ACC-1: 363.23 USD; ACC-2: 371.25 USD; ACC-3: 334.71 USD; ACC-4: 317.54 USD; " + T0127_NOTE
+    fake(monkeypatch, '{"sql": "-- fees\\nWITH f AS (SELECT * FROM txn_clean WHERE type = \'FEE\') SELECT sum(amount_usd) AS fees_usd FROM f", '
+                      '"answer_column": "fees_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "1,386.74 USD " + T0127_NOTE
+
+
+@pytest.mark.parametrize("sql, column", [
+    ("SELECT sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' AND account_id = 'ACC-1'", "fees_usd"),
+    ("SELECT count(*) AS n FROM txn_clean WHERE type = 'FEE'", "n"),
+    ("SELECT currency, sum(amount) AS fees_local FROM txn_clean WHERE type = 'FEE' GROUP BY currency ORDER BY currency", "fees_local")])
+def test_answers_t0127_cannot_change_have_no_note(monkeypatch, sql, column):
+    import json
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    assert "T0127" not in ask("q")["answer"]

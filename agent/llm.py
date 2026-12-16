@@ -80,7 +80,7 @@ def complete(config, messages):
     tokens_in = (usage and usage.prompt_tokens) or 0
     tokens_out = (usage and usage.completion_tokens) or 0
     cost = None
-    if c["price_in"] is not None and c["price_out"] is not None:
+    if c.get("price_in") is not None and c.get("price_out") is not None:  # a model added without prices has no cost
         cost = (tokens_in * c["price_in"] + tokens_out * c["price_out"]) / 1_000_000
     text = reply.choices[0].message.content if reply.choices else None
     return {"text": text or "", "tokens_in": tokens_in, "tokens_out": tokens_out, "cost_usd": cost}
