@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import statistics
 import time
 from datetime import date
@@ -51,6 +52,11 @@ def score(kind, expected, result):
     raise ValueError(f"unknown question type {kind!r}")
 
 
+def error_text(kind, e):
+    """How a failure is stored: the provider's organization id (org_...) is an account detail, not a cause."""
+    return re.sub(r"org_\w+", "org_...", f"{kind}: {type(e).__name__}: {e}")[:300]
+
+
 def run_one(question, expected, config):
     """Ask one question on one model. Never raises: a provider failure is recorded as a wrong answer."""
     record = {"id": question["id"], "config": config, "correct": False, "answer": None, "refused": False,
@@ -59,10 +65,10 @@ def run_one(question, expected, config):
     try:
         result = ask(question["question"], config)
     except PROVIDER_ERRORS as e:  # rate limit, quota, network: keep going with the next question
-        record["error"] = f"provider: {type(e).__name__}: {e}"[:300]
+        record["error"] = error_text("provider", e)
         return record
     except Exception as e:  # a bug in the agent: also recorded, and counted as an agent error
-        record["error"] = f"agent: {type(e).__name__}: {e}"[:300]
+        record["error"] = error_text("agent", e)
         return record
     for key in ("answer", "refused", "reason", "error", "sql", "latency_ms", "tokens_in", "tokens_out", "cost_usd", "attempts",
                 "columns", "rows", "answer_column"):  # rows are kept so a saved answer can be scored again

@@ -132,7 +132,7 @@ Rules the views follow:
 - Code appends the fixed note "Data covers 2026-01-02 to 2026-11-30" to every answer.
 - Percentages come back as percent with 2 decimals in a column ending `_pct`.
 - Amounts: a column ending `_usd` shows USD. `_eur`, `_gbp` or `_chf` shows that unit only when the SQL reads an FX
-  rate or every row is in that currency, so a local sum misnamed `fees_eur` never shows a CHF fee as euros.
+  rate or every row is in that currency, so a local sum misnamed `fees_eur` beside a CHF row never shows the CHF fee as euros.
   Local-currency amounts end `_local` and keep their currency in the row label ("2 GBP: 80.57").
 
 **Refusals, two layers**
@@ -223,7 +223,7 @@ Each of these is a call made in this design and is reported in the README.
 | Topic | Decision |
 |---|---|
 | Account value | Securities plus cash. Answers show securities, cash and total separately. |
-| Equity share | Equities ÷ (securities + cash). The rows also show the share of securities only. |
+| Asset-class share (equity, bond, cash) | The class ÷ (securities + cash), from `breakdown(d)`, which already holds cash. For equity or bond the prompt also asks for the share of securities only. |
 | Modified Dietz | Start value is the close of the day before the period. `D` and `d_i` are calendar days counted from that day. Q3 2026: start 2026-06-30, end 2026-09-30, D = 92. Flows count at end of day. |
 | Periods starting 2026-01-01 | Same rule, with a start value of 0: every account opens with its first deposit (2026-01-07 to 2026-01-12), so it was empty before. Year to date runs from 2025-12-31 to 2026-11-30, D = 334. Periods starting before 2026-01-01 are refused. |
 | Cost of units sold | Average cost, as the brief states. Not FIFO. |
@@ -239,7 +239,7 @@ Each of these is a call made in this design and is reported in the README.
 | Problem | Handling |
 |---|---|
 | GB1 prices are in pence (close about 1354; trade T0046 at 13.54 per unit). GB2 is in pounds. | Divide GB1 prices by 100. |
-| T0127 is a 31.47 CHF fee in ACC-3, a EUR account. No CHF rate exists. | Not converted. Left out of USD totals and of cash. Shown as its own row. |
+| T0127 is a 31.47 CHF fee in ACC-3, a EUR account. No CHF rate exists. | Not converted. Left out of USD totals and of cash. Shown as its own row. A USD answer it would change says so: code reruns the SQL as if T0127 had a rate and, if the answer moves, adds "(leaves out fee T0127, CHF 31.47, which has no USD rate)". |
 | "Bond fund's dividend yield in 2025": no 2025 data. | Refuse, and offer 2026 year to date. |
 | "The bond fund": there are two, USBF and EUBF. | Answer for both. |
 | The same security pays different dividends per unit in different accounts on the same day. US3 on 2026-03-16: 148.85 on 91 units in ACC-1 (1.636 each), 249.32 on 240 units in ACC-2 (1.039 each). | Dividends are taken as cash received per account. Yield is computed on the holding, not per unit. Reported in the README. |
@@ -257,6 +257,8 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | Period running past 2026-11-30 ("2026", "Q4") | Measured to 2026-11-30; the rows show the end date used and the answer says so. |
 | Period entirely after the data, or reversed | No rows → refusal. Reversed was returning −11.14%. |
 | Period starting before 2026-01-01 | No rows → refusal. Was returning 15.51%. |
+| A return in EUR or GBP | Refused: "Returns are measured in USD only." |
+| A Modified Dietz denominator at or below zero (large early withdrawals; not in this data) | No return → refusal. |
 | Period starting 2026-01-01 | Start value 0; accounts open with their first deposit. |
 | Period before an account is funded | Return is NULL → refusal for that scope. |
 | Account, owner or security not in the data | No rows → "No matching records in the data." The prompt lists the valid ones. |
@@ -264,7 +266,7 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | A sum over nothing (fees in Q1) | NULL → "No matching records in the data." The prompt forbids turning NULL into 0. |
 | Division by zero, NaN, infinity | Treated as NULL. |
 | SQL reads the raw pence prices | Raw tables are dropped, so the query fails and the model retries on the clean table. |
-| SQL that is not one read-only SELECT; file or environment access | Rejected before running; the connection is read-only with external access off. |
+| SQL that is not one read-only SELECT; file or environment access; `query()`, `query_table()` or `duckdb_*()` functions | Rejected before running; the connection is read-only with external access off. |
 | SQL uses the real clock (`current_date`) | Rejected; the model is told to use 2026-11-30. |
 | Runaway query | 10-second limit, 200-row cap, 512 MB memory limit. |
 | Reply is not clean JSON, has a thinking block, or lacks required keys | Parsed if possible, otherwise retried, at most 3 model calls. |

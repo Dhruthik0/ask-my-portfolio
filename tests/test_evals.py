@@ -236,3 +236,28 @@ def test_paraphrase_marks_the_current_prompt(tmp_path, monkeypatch):  # (review 
                       "gemini: m @ old000000000": {"model": "m", "date": "d", "records": [rec]}})
     text = (tmp_path / "P.md").read_text()
     assert f"gemini: m @ {now} (after fixes, current prompt)" in text and "gemini: m @ old000000000 (after fixes, not held out)" in text
+
+
+# --- findings from review round 7 ---
+def test_paraphrase_zero_accepts_only_zero_or_no_match():  # accepting any refusal still passed every test
+    import evals.paraphrase as P
+    from agent.agent import NO_MATCH, OUTSIDE
+    answered = lambda x: {"refused": False, "rows": [[x]], "columns": ["v"], "answer_column": "v"}
+    assert P.score_one("zero", None, {"refused": True, "reason": NO_MATCH}, NO_MATCH)
+    assert not P.score_one("zero", None, {"refused": True, "reason": OUTSIDE}, NO_MATCH)
+    assert P.score_one("zero", None, answered(0.0), NO_MATCH) and not P.score_one("zero", None, answered(5.0), NO_MATCH)
+
+
+def test_provider_errors_are_stored_without_account_ids(monkeypatch):  # 28 Groq org ids were in paraphrase_results.json
+    import httpx
+    import openai
+    import agent.agent as agent_mod
+    import evals.paraphrase as P
+    err = openai.RateLimitError("Rate limit reached for model `m` in organization `org_01abcDEF` on requests per day",
+                                response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
+    def limited(q, c=None):
+        raise err
+    monkeypatch.setattr(run, "ask", limited)
+    monkeypatch.setattr(agent_mod, "ask", limited)
+    for rec in (run_one({"id": "r1", "question": "x", "type": "number"}, 1.0, "gemini"), P.ask_one("x", "number", 1.0, "gemini", "n")):
+        assert rec["error"].startswith("provider: RateLimitError") and "org_01abcDEF" not in rec["error"]

@@ -341,15 +341,16 @@ def ask_one(text, kind, want, config, no_match):
     """Ask one wording. Like evals.run.run_one, but scores with the full result so "zero" can see the rows."""
     from agent.agent import ask
     from agent.llm import PROVIDER_ERRORS
+    from evals.run import error_text
     rec = {"correct": False, "answer": None, "refused": False, "reason": None, "error": None, "sql": None,
            "latency_ms": None, "tokens_in": 0, "tokens_out": 0, "attempts": 0}
     try:
         result = ask(text, config)
     except PROVIDER_ERRORS as e:  # rate limit, quota, network: recorded, and --retry-errors runs it again
-        rec["error"] = f"provider: {type(e).__name__}: {e}"[:300]
+        rec["error"] = error_text("provider", e)
         return rec
     except Exception as e:  # a bug in the agent
-        rec["error"] = f"agent: {type(e).__name__}: {e}"[:300]
+        rec["error"] = error_text("agent", e)
         return rec
     rec.update({k: result.get(k) for k in rec if k != "correct"})
     rec["correct"] = bool(score_one(kind, want, result, no_match))  # pandas answers are numpy floats
