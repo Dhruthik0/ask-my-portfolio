@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+from collections import Counter
 from functools import cache
 
 import duckdb
@@ -36,6 +37,7 @@ NO_MATCH = f"No matching records in the data, which covers {FIRST_DATE} to {LAST
 DATA_YEARS = {str(y) for y in range(FIRST_DATE.year - 1, LAST_DATE.year + 2)}
 ACCOUNTS = CON.execute("SELECT account_id, owner, account_type, currency FROM accounts ORDER BY 1").fetchall()
 SECURITIES = CON.execute("SELECT security_id, name, asset_class, currency FROM securities ORDER BY 1").fetchall()
+SECURITY_CURRENCY = {s: c for s, _, _, c in SECURITIES}
 TXN_TYPES = [t for (t,) in CON.execute("SELECT DISTINCT type FROM txn_clean ORDER BY 1").fetchall()]
 
 # Objects the model may query, with sample arguments used only to read their columns.
@@ -94,6 +96,12 @@ EXAMPLES = [
         "sql": "SELECT v.account_id, v.total_usd / f.rate AS total_gbp FROM account_value(DATE '2026-03-31') v, "
                "fx_on(DATE '2026-03-31') f WHERE v.account_id = 'ACC-2' AND f.currency = 'GBP'",
         "answer_column": "total_gbp",
+    },
+    {
+        "question": "What was EU2's closing price on 2026-04-30?",
+        "sql": "SELECT s.currency, p.price FROM price_on(DATE '2026-04-30') p JOIN securities s USING (security_id) "
+               "WHERE p.security_id = 'EU2'",
+        "answer_column": "price",
     },
     {
         "question": "What was my portfolio worth on 2024-12-31?",
@@ -173,6 +181,8 @@ RULES
 - Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
   USD amounts come from the _usd columns (amount_usd), never from amount, which is in the transaction's own currency
   (the currency column).
+  A price, cost or gain in the security's own currency is shown with it: select currency beside it
+  (lots, realized_gains and holdings(d) have it; join securities for price_on(d)).
   Sum local-currency amounts per currency (GROUP BY currency): never add amounts in different currencies (T0127 is a
   CHF fee in ACC-3, a EUR account). To convert, USD into EUR or GBP: divide by the rate; EUR or GBP into USD: multiply.
 - For a single total ("all", "total", one account's figure), return one row with no GROUP BY,
@@ -254,8 +264,8 @@ def parse_reply(text):
             obj, _ = decoder.raw_decode(text, start)
         except ValueError:
             continue
-        if isinstance(obj, dict) and ("sql" in obj or "cannot_answer" in obj):
-            return obj
+        if isinstance(obj, dict) and ("sql" in obj or "cannot_answer" in obj):  # a "\ud800" escape would break the UTF-8 reply
+            return {k: v.encode("utf-8", "replace").decode() if isinstance(v, str) else v for k, v in obj.items()}
     raise ValueError('Reply with one JSON object: {"sql", "answer_column", "explanation"} or {"cannot_answer": "..."}.')
 
 
@@ -319,7 +329,7 @@ def has_unit(column):
     return column.lower()[-4:] in ("_usd", "_eur", "_gbp", "_chf", "_pct")
 
 
-def format_value(value, column, unit=True):
+def format_value(value, column, unit=True, usd_return=False):
     if value is None:
         return "n/a"
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -333,12 +343,12 @@ def format_value(value, column, unit=True):
     text = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
     if unit and name[-4:] in ("_usd", "_eur", "_gbp", "_chf"):  # the model's stated unit; local sums are named _local
         return f"{text} {name[-3:].upper()}"
-    if column.lower().endswith("_pct"):
-        return text + "%"
+    if column.lower().endswith("_pct"):  # a Modified Dietz return is in USD: ACC-3 made 1.76% in USD and lost 1.13% in EUR
+        return text + ("% in USD" if usd_return and "return" in name else "%")
     return text
 
 
-def row_labels(columns, rows, i, unit=True, picked=False):
+def row_labels(columns, rows, i, unit=True, picked=False, usd_return=False):
     """What names each row, e.g. "ACC-3", "ACC-3 CHF" or "ACC-2 2026-01-07": its id and date columns, else its other
     text. A period_start or period_end date only echoes the question. In a list, a column with the same value in every row names
     nothing and is left out; a single row's scope 'ALL' (the whole portfolio) is left out too."""
@@ -359,10 +369,10 @@ def row_labels(columns, rows, i, unit=True, picked=False):
         cells = [(j, row[j]) for j in keep if row[j] is not None and not (single and columns[j].lower() == "scope" and row[j] == "ALL")]
         ids = [str(v) for j, v in cells if names_row(j, v)]
         texts = [v for j, v in cells if isinstance(v, str) and not ISO_DATE.match(v)]
-        figures = [] if single else [format_value(v, columns[j]) for j, v in cells][:1]
+        figures = [] if single else [format_value(v, columns[j], usd_return=usd_return) for j, v in cells][:1]
         labels.append(" ".join(ids or texts or figures))
     if not single and len(set(labels)) < len(labels):  # two levels (owner and quarter): name every column that varies
-        labels = [" ".join(format_value(row[j], columns[j]) for j in keep if row[j] is not None) for row in rows]
+        labels = [" ".join(format_value(row[j], columns[j], usd_return=usd_return) for j in keep if row[j] is not None) for row in rows]
     return labels
 
 
@@ -374,9 +384,17 @@ def format_answer(columns, rows, column, truncated, sql=""):
     currencies = {str(row[k]).lower() for row in rows for k, c in enumerate(columns) if c.lower() == "currency"}
     # fees_eur beside a CHF row, with no FX rate read, is a local sum named after the account, not euros
     unit = name[-4:] not in ("_eur", "_gbp", "_chf") or not currencies - {name[-3:]} or bool(FX_READ.search(code_only(sql)))
-    labels = row_labels(columns, shown, i, unit, picked=bool(re.search(r"\blimit\b", code_only(sql), re.I)))
+    code = code_only(sql)
+    usd_return = bool(re.search(r"\bmodified_dietz\s*\(", code, re.I))
+    picked = bool(re.search(r"\b(?:limit|qualify|arg_min|arg_max|min_by|max_by)\b", code, re.I))  # "which currency..."
+    labels = row_labels(columns, shown, i, unit, picked, usd_return)
+    # one named security's own price, cost or gain: "52.90 EUR", though the model left the currency out (groq did, rule or not)
+    named = set(re.findall(r"'([^']*)'", without_comments(sql))) & SECURITY_CURRENCY.keys()
+    local = (SECURITY_CURRENCY[min(named)] if len(named) == 1 and "currency" not in [c.lower() for c in columns]
+             and not has_unit(column) and re.search(r"price|close|cost|gain|value|proceeds", name)
+             and not re.search(r"_(?:usd|eur|gbp|chf)\b", code, re.I) and not FX_READ.search(code) else None)
     for row, label in zip(shown, labels):
-        text = format_value(row[i], column, unit)
+        text = format_value(row[i], column, unit, usd_return) + (f" {local}" if local and isinstance(row[i], float) else "")
         # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
         parts.append((f"{text}: {label}" if isinstance(row[i], str) else f"{label}: {text}") if label else text)
     answer = "; ".join(parts)
@@ -411,24 +429,35 @@ def unrated_in_scope(sql, column, rows):
     """Would the answer change if T0127 had a USD rate? A USD sum skips it without a word, so rerun the SQL as if it
     had the highest rate in the data: a real rate, so it cannot top a ranking or pass a threshold it never could.
     Counts and local-currency sums never change."""
-    sql = without_comments(sql).strip()
     if not unrated() or not re.search(r"\bamount_usd\b", code_only(sql), re.I):
         return False
-    shadow = ("txn_clean AS (SELECT * REPLACE (coalesce(amount_usd, amount * (SELECT max(rate_to_usd) FROM main.fx_rates)) "
-              "AS amount_usd) FROM main.txn_clean)")
+    change = answer_change(sql, column, rows, "SELECT * REPLACE (coalesce(amount_usd, amount * "
+                                                "(SELECT max(rate_to_usd) FROM main.fx_rates)) AS amount_usd) FROM main.txn_clean")
+    return bool(change and any(change))
+
+
+def answer_change(sql, column, rows, txn_clean):
+    """Run the SQL again with txn_clean swapped for the SELECT given (merged into the model's own WITH clause if it has
+    one). Returns the answer-column values (as reprs) the swap takes away and adds, or None when the SQL cannot run."""
+    sql = without_comments(sql).strip()
+    shadow = f"txn_clean AS ({txn_clean})"
     head = re.match(r"with\s+(?:recursive\s+)?", sql, re.I)
-    probe = f"{sql[:head.end()]}{shadow}, {sql[head.end():]}" if head else f"WITH {shadow} {sql}"
     try:
-        columns, probed, _ = run_sql(probe)
+        columns, probed, _ = run_sql(f"{sql[:head.end()]}{shadow}, {sql[head.end():]}" if head else f"WITH {shadow} {sql}")
         i = columns.index(column)
     except Exception:  # ponytail: a probe that cannot run counts as no change, so no note
-        return False
-    return sorted(map(repr, (r[i] for r in probed))) != sorted(map(repr, (r[i] for r in rows)))
+        return None
+    key = lambda v: repr(round(v, 6) if isinstance(v, float) else v)  # a sum's 16th digit is not a change
+    before, after = Counter(key(r[i]) for r in rows), Counter(key(r[i]) for r in probed)
+    return before - after, after - before
 
 
 def left_out_note(sql, column, rows):
-    if re.search(r"\bamount_usd\s+is\s+null\b", code_only(sql), re.I) or not unrated_in_scope(sql, column, rows):
-        return ""  # an answer about the unrated rows does not leave them out
+    if not unrated_in_scope(sql, column, rows):
+        return ""
+    gone = answer_change(sql, column, rows, "SELECT * FROM main.txn_clean WHERE amount_usd IS NOT NULL")
+    if gone and set(gone[0]) - {"None"}:  # without the unrated rows a figure goes too (their id, their count): the answer reports them
+        return ""
     return ("; " if len(rows) > 1 else " ") + f"(leaves out {' and '.join(unrated())}, which has no USD rate)"
 
 

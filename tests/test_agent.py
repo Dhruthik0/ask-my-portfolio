@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -168,13 +169,13 @@ def test_non_text_explanation_is_replaced(monkeypatch):  # "explanation": 5 cras
 def test_one_row_answer_names_what_it_is(monkeypatch):  # "Which account..." showed only "1.76%"
     fake(monkeypatch, '{"sql": "SELECT scope AS account_id, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', '
                       'DATE \'2026-09-30\') WHERE scope LIKE \'ACC-%\' ORDER BY return_pct DESC LIMIT 1", "answer_column": "return_pct", "explanation": "x"}')
-    assert ask("Which account had the highest return in Q3 2026?")["answer"] == "ACC-3: 1.76%"
+    assert ask("Which account had the highest return in Q3 2026?")["answer"] == "ACC-3: 1.76% in USD"
 
 
 def test_whole_portfolio_scope_is_not_a_label(monkeypatch):
     fake(monkeypatch, '{"sql": "SELECT scope, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
                       'WHERE scope = \'ALL\'", "answer_column": "return_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == "-4.05%"
+    assert ask("q")["answer"] == "-4.05% in USD"
 
 
 def test_labels_use_ids_not_names_or_dates(monkeypatch):
@@ -252,7 +253,7 @@ def test_period_before_the_data_is_outside(monkeypatch):
 def test_id_answer_is_named_by_its_formatted_figure(monkeypatch):  # was "-8.17480054920513: ACC-4"
     fake(monkeypatch, '{"sql": "SELECT scope AS account_id, return_pct FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
                       'WHERE scope LIKE \'ACC-%\' AND return_pct < 0 ORDER BY return_pct", "answer_column": "account_id", "explanation": "x"}')
-    assert ask("q")["answer"] == "ACC-4: -8.17%; ACC-2: -6.51%; ACC-1: -3.20%"
+    assert ask("q")["answer"] == "ACC-4: -8.17% in USD; ACC-2: -6.51% in USD; ACC-1: -3.20% in USD"
 
 
 def test_all_scope_is_named_in_a_list(monkeypatch):  # the whole-portfolio row was a bare "-4.05%"
@@ -326,7 +327,7 @@ def test_a_count_or_typed_id_beside_an_empty_sum_is_no_match(monkeypatch):  # wa
 def test_a_period_cut_at_the_data_end_says_so(monkeypatch):  # "return in Q4 2026" covers only Oct 1 to Nov 30
     fake(monkeypatch, '{"sql": "SELECT return_pct, period_end FROM modified_dietz(DATE \'2026-10-01\', DATE \'2026-12-31\') '
                       'WHERE scope = \'ACC-3\'", "answer_column": "return_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == "-6.34% (measured to 2026-11-30, the last day of data)"
+    assert ask("q")["answer"] == "-6.34% in USD (measured to 2026-11-30, the last day of data)"
 
 
 def test_fx_rates_show_four_decimals(monkeypatch):  # EURUSD 1.0632 showed as "1.06 USD"
@@ -368,8 +369,8 @@ def test_two_level_breakdown_keeps_both_names(monkeypatch):  # "Mei Lin: 4.44%; 
     fake(monkeypatch, '{"sql": "SELECT scope, return_pct, period_end FROM (SELECT * FROM modified_dietz(DATE \'2026-01-01\', DATE \'2026-03-31\') '
                       'UNION ALL SELECT * FROM modified_dietz(DATE \'2026-04-01\', DATE \'2026-06-30\')) WHERE scope IN (\'Mei Lin\', \'Tomas Novak\') '
                       'ORDER BY period_end, scope", "answer_column": "return_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == ("Mei Lin 2026-03-31: 4.44%; Tomas Novak 2026-03-31: 5.81%; "
-                                  "Mei Lin 2026-06-30: 8.57%; Tomas Novak 2026-06-30: -3.24%")
+    assert ask("q")["answer"] == ("Mei Lin 2026-03-31: 4.44% in USD; Tomas Novak 2026-03-31: 5.81% in USD; "
+                                  "Mei Lin 2026-06-30: 8.57% in USD; Tomas Novak 2026-06-30: -3.24% in USD")
 
 
 def test_owner_by_asset_class_keeps_the_owner(monkeypatch):  # "bond: 124,731.20 USD; ... bond: 50,641.06 USD"
@@ -447,7 +448,7 @@ def test_a_list_with_one_period_cut_short_says_so(monkeypatch):  # "Q3: -4.05%; 
     fake(monkeypatch, '{"sql": "SELECT \'Q3\' AS quarter, return_pct, period_end FROM modified_dietz(DATE \'2026-07-01\', DATE \'2026-09-30\') '
                       'WHERE scope = \'ALL\' UNION ALL SELECT \'Q4\', return_pct, period_end FROM modified_dietz(DATE \'2026-10-01\', '
                       'DATE \'2026-12-31\') WHERE scope = \'ALL\' ORDER BY 1", "answer_column": "return_pct", "explanation": "x"}')
-    assert ask("q")["answer"] == "Q3: -4.05%; Q4: -0.17%; (Q4 measured to 2026-11-30, the last day of data)"
+    assert ask("q")["answer"] == "Q3: -4.05% in USD; Q4: -0.17% in USD; (Q4 measured to 2026-11-30, the last day of data)"
 
 
 @pytest.mark.parametrize("sql", ['SELECT "now"() AS t FROM accounts', 'SELECT * FROM account_value("today"())'])
@@ -710,3 +711,78 @@ def test_an_answer_about_the_unrated_rows_has_no_left_out_note(monkeypatch, sql,
     fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
     text = ask("q")["answer"]
     assert text.startswith(answer) and "leaves out" not in text
+
+
+# --- findings from review round 10 ---
+def test_prompt_rules_from_review_10():
+    p = " ".join(agent.SYSTEM_PROMPT.split())
+    assert ("A price, cost or gain in the security's own currency is shown with it: select currency beside it "
+            "(lots, realized_gains and holdings(d) have it; join securities for price_on(d)).") in p  # EU1 "52.90" had no EUR
+    assert any("price_on" in e.get("sql", "") and "currency" in e.get("sql", "") for e in EXAMPLES)  # the rule alone: groq still said "52.90"
+
+
+@pytest.mark.parametrize("sql, column, answer", [
+    ("SELECT scope AS account_id, return_pct FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope = 'ACC-3'",
+     "return_pct", "ACC-3: 1.76% in USD"),
+    ("SELECT scope AS account_id, return_pct FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') "
+     "WHERE scope IN ('ACC-1', 'ACC-3') ORDER BY return_pct DESC", "account_id", "ACC-3: 1.76% in USD; ACC-1: "),
+    ("SELECT (b.price / a.price - 1) * 100 AS return_pct FROM price_on(DATE '2026-09-30') b "
+     "JOIN price_on(DATE '2026-06-30') a USING (security_id) WHERE security_id = 'EU1'", "return_pct", None)])
+def test_a_return_says_it_is_in_usd(monkeypatch, sql, column, answer):  # ACC-3 made 1.76% in USD but lost 1.13% in EUR
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    text = ask("q")["answer"]
+    assert text.startswith(answer) if answer else "USD" not in text  # a price change in euros is not a USD return
+
+
+@pytest.mark.parametrize("extra", ["count(*) FILTER (WHERE amount_usd IS NULL) AS unconverted",
+                                   "bool_or(amount_usd IS NULL) AS any_unconverted"])
+def test_a_fee_total_beside_a_check_for_unrated_rows_keeps_the_note(monkeypatch, extra):  # round 9's skip matched these
+    fake(monkeypatch, json.dumps({"sql": f"SELECT sum(amount_usd) AS fees_usd, {extra} FROM txn_clean WHERE type = 'FEE'",
+                                  "answer_column": "fees_usd", "explanation": "x"}))
+    assert ask("q")["answer"].endswith(T0127_NOTE)
+
+
+def test_a_fee_list_with_the_n_a_row_keeps_the_note(monkeypatch):  # the n/a row shows the fee is missing; the note says why
+    fake(monkeypatch, json.dumps({"sql": "SELECT account_id, currency, sum(amount_usd) AS fees_usd FROM txn_clean "
+                                         "WHERE type = 'FEE' GROUP BY account_id, currency ORDER BY account_id, currency",
+                                  "answer_column": "fees_usd", "explanation": "x"}))
+    assert ask("q")["answer"].endswith(T0127_NOTE)
+
+
+def test_a_row_picked_without_limit_keeps_its_currency(monkeypatch):  # arg_min picked EUR; the answer said only "75,413.37 USD"
+    fake(monkeypatch, json.dumps({"sql": "SELECT arg_min(currency, cash_usd) AS currency, min(cash_usd) AS cash_usd FROM "
+                                         "(SELECT currency, sum(cash_usd) AS cash_usd FROM cash(DATE '2026-09-30') GROUP BY currency)",
+                                  "answer_column": "cash_usd", "explanation": "x"}))
+    assert ask("q")["answer"] == "EUR: 75,413.37 USD"
+
+
+@pytest.mark.parametrize("sql", ["SELECT * FROM which_secret('s3://b/k', 's3')",
+                                 "SELECT * FROM sqlite_scan('x.db', 't')"])
+def test_errors_do_not_show_the_home_folder(sql):  # a secret lookup or an extension install named /home/<user>/.duckdb
+    import os
+    try:
+        shown = str(agent.run_sql(sql))
+    except Exception as e:
+        shown = str(e)
+    assert os.path.expanduser("~") not in shown
+
+
+def test_a_lone_surrogate_from_the_model_cannot_break_the_reply(monkeypatch):  # json.loads makes one from "\ud800"; the API sent 500
+    fake(monkeypatch, '{"sql": "SELECT \'\\ud800\' AS x FROM accounts", "answer_column": "x", "explanation": "a \\ud800 b"}')
+    json.dumps(ask("q"), ensure_ascii=False).encode("utf-8")  # what the API sends
+
+
+@pytest.mark.parametrize("sql, column, answer", [
+    ("SELECT p.price FROM price_on(DATE '2026-07-15') p WHERE p.security_id = 'EU1'", "price", "52.90 EUR"),
+    ("SELECT avg_cost FROM lots WHERE account_id = 'ACC-4' AND security_id = 'GB2' AND date <= DATE '2026-06-30' "
+     "ORDER BY date DESC LIMIT 1", "avg_cost", "12.06 GBP"),
+    ("SELECT s.currency, p.price FROM price_on(DATE '2026-07-15') p JOIN securities s USING (security_id) "
+     "WHERE p.security_id = 'EU1'", "price", "EUR: 52.90"),
+    ("SELECT units FROM holdings(DATE '2026-06-30') WHERE security_id = 'EU1' AND account_id = 'ACC-3'", "units", None),
+    ("SELECT value_usd AS value FROM holdings(DATE '2026-06-30') WHERE security_id = 'EU1' AND account_id = 'ACC-3'", "value", None),
+    ("SELECT p.price * f.rate AS price FROM price_on(DATE '2026-07-15') p, fx_on(DATE '2026-07-15') f "
+     "WHERE p.security_id = 'EU1' AND f.currency = 'EUR'", "price", None)])
+def test_a_local_price_of_one_security_shows_its_currency(monkeypatch, sql, column, answer):  # groq left EUR out, rule or not
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    text = ask("q")["answer"]
+    assert text == answer if answer else not re.search(r"EUR|GBP", text)  # units, USD values and converted prices get no EUR

@@ -1,6 +1,6 @@
 """Run the eval questions through the agent on every configured model and write a comparison.
 
-Run: python -m evals.run [--configs gemini,groq] [--limit N]
+Run: .venv/bin/python -m evals.run [--configs gemini,groq] [--limit N] [--retry-errors]
 Results for each model are kept in results.json, so one model can be rerun without the others.
 """
 import argparse

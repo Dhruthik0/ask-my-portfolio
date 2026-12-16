@@ -75,7 +75,8 @@ def connect(db_path=None):
         atexit.register(shutil.rmtree, folder, ignore_errors=True)
         db_path = os.path.join(folder, "portfolio.duckdb")
         build(db_path)
-    con = duckdb.connect(str(db_path), read_only=True)
+    con = duckdb.connect(str(db_path), read_only=True, config={  # set later, their errors still named a folder in the user's home
+        "allow_persistent_secrets": False, "autoinstall_known_extensions": False, "autoload_known_extensions": False})
     con.execute("SET enable_external_access = false")
     con.execute("SET memory_limit = '512MB'")
     con.execute("SET lock_configuration = true")

@@ -133,7 +133,9 @@ Rules the views follow:
 - Percentages come back as percent with 2 decimals in a column ending `_pct`.
 - Amounts: a column ending `_usd` shows USD. `_eur`, `_gbp` or `_chf` shows that unit only when the SQL reads an FX
   rate or every row is in that currency, so a local sum misnamed `fees_eur` beside a CHF row never shows the CHF fee as euros.
-  Local-currency amounts end `_local` and keep their currency in the row label ("2 GBP: 80.57").
+  Local-currency amounts end `_local` and keep their currency in the row label ("2 GBP: 80.57"). A Modified Dietz
+  return says "in USD" ("ACC-3: 1.76% in USD"); a price change the model computes itself does not.
+  A price, cost or gain of one named security, with nothing converted, shows that security's currency ("52.90 EUR").
 
 **Refusals, two layers**
 
@@ -149,7 +151,8 @@ Rules the views follow:
 
 **SQL safety** (the SQL comes from a model, so it is untrusted input)
 
-- Read-only connection, external file access switched off.
+- Read-only connection, external file access switched off, and no extension installs, extension auto-loads or
+  persistent secrets, whose errors would name folders in the user's home.
 - One statement, which DuckDB's own parser must classify as a SELECT (so `WITH`, `FROM`-first and a
   trailing comment all pass), reading at least one data object and not the real clock. The checks read
   past string literals and comments with DuckDB's own tokenizer, so code cannot hide in a `$$...$$` or
@@ -204,7 +207,7 @@ quota cannot finish the eval run, the fallback is the brief's offer: ask Atrean 
 |---|---|---|
 | Required by the brief | 6 | the six listed questions |
 | Valuation | 4 | one account, a weekend date, by owner, by currency |
-| Returns | 3 | year to date, one account in Q2, one month |
+| Returns | 3 | the whole portfolio in Q3 and year to date, one account in Q2 |
 | Income and flows | 4 | dividends by security, interest by account, total deposits |
 | Gains | 3 | realized by security, unrealized on a date |
 | Unanswerable | 4 | a 2025 date, December 2026, a benchmark comparison, tax owed |
@@ -242,7 +245,7 @@ Each of these is a call made in this design and is reported in the README.
 | Problem | Handling |
 |---|---|
 | GB1 prices are in pence (close about 1354; trade T0046 at 13.54 per unit). GB2 is in pounds. | Divide GB1 prices by 100. |
-| T0127 is a 31.47 CHF fee in ACC-3, a EUR account. No CHF rate exists. | Not converted. Left out of USD totals and of cash. Shown as its own row. A USD answer built from `amount_usd` that it could change says so: code reruns the SQL as if T0127 had the highest rate in the data and, if the answer moves, adds "(leaves out fee T0127, CHF 31.47, which has no USD rate)". An answer about the unrated rows themselves (`amount_usd IS NULL`) gets no note. Values and cash also leave the fee out, with no note. |
+| T0127 is a 31.47 CHF fee in ACC-3, a EUR account. No CHF rate exists. | Not converted. Left out of USD totals and of cash. Shown as its own row. A USD answer built from `amount_usd` that it could change says so: code reruns the SQL as if T0127 had the highest rate in the data and, if the answer moves, adds "(leaves out fee T0127, CHF 31.47, which has no USD rate)". An answer that reports the unrated rows themselves (their id, their count) gets no note: code reruns the SQL without them, and a figure that disappears means the answer was about them. Values and cash also leave the fee out, with no note. |
 | "Bond fund's dividend yield in 2025": no 2025 data. | Refuse, and offer 2026 year to date. |
 | "The bond fund": there are two, USBF and EUBF. | Answer for both. |
 | The same security pays different dividends per unit in different accounts on the same day. US3 on 2026-03-16: 148.85 on 91 units in ACC-1 (1.636 each), 249.32 on 240 units in ACC-2 (1.039 each). | Dividends are taken as cash received per account. Yield is computed on the holding, not per unit. Reported in the README. |
