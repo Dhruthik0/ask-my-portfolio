@@ -278,8 +278,7 @@ Found by probing the built data layer on 2026-12-15 and by reading the design ag
 | A buy after a sell (not in this data) | Average cost handles it; covered by a unit test with made-up trades. |
 | An instruction disguised as a question | Nothing destructive can run; expected result is a refusal. |
 
-Not handled, and listed in the README: security-level returns, a Modified Dietz denominator at or
-below zero, two trades in the same account and security on one day in `positions_daily`, figures
+Not handled, and listed in the README: security-level returns, two trades in the same account and security on one day in `positions_daily`, figures
 written as words, and multi-turn follow-ups.
 
 ## 8. Left to the builder

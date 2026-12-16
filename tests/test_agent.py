@@ -192,7 +192,7 @@ def test_nothing_in_a_period_inside_the_data_says_so(monkeypatch):  # "fees in Q
 def test_unconverted_value_is_not_reported_as_no_records(monkeypatch):  # the CHF fee exists but has no USD value
     fake(monkeypatch, '{"sql": "SELECT txn_id, amount, amount_usd AS fee_usd FROM txn_clean WHERE txn_id = \'T0127\' '
                       'AND date >= DATE \'2026-01-01\'", "answer_column": "fee_usd", "explanation": "x"}')
-    assert ask("q")["reason"] == "The data can't answer this."
+    assert ask("q")["reason"] == "Fee T0127, CHF 31.47, has no USD rate."  # (review 8) names why, not just that
 
 
 def test_default_config_without_a_key_falls_back(monkeypatch):  # /configs and /ask disagreed
@@ -625,3 +625,58 @@ def test_answers_t0127_cannot_change_have_no_note(monkeypatch, sql, column):
     import json
     fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
     assert "T0127" not in ask("q")["answer"]
+
+
+# --- findings from review round 8 ---
+def test_prompt_rules_from_review_8():
+    p = agent.SYSTEM_PROMPT
+    assert "a date or a whole period outside the data" in p             # "October through December" was refused
+    assert "a period that only runs past 2026-11-30 is answered to 2026-11-30" in p
+    assert "never use holdings(d) alone for an asset-class share" in p   # it also banned "what % is US3?"
+    assert ("A security's share of the portfolio = the sum of its holdings(d) value_usd over every account holding it"
+            " / sum(breakdown(d) value_usd) x 100, as one number") in " ".join(p.split())   # US3 came back as 10.30%; 6.57%
+    assert "A single fee total leaves T0127 out (it has no USD rate); the answer notes it." in p
+    assert "there is no per-account or whole-portfolio yield, so use cannot_answer for those" in p
+
+
+def test_a_picked_row_keeps_its_currency_label(monkeypatch):  # "which currency held the least cash?" showed "75,413.37 USD"
+    fake(monkeypatch, '{"sql": "SELECT currency, sum(cash_usd) AS cash_usd FROM cash(DATE \'2026-09-30\') GROUP BY currency '
+                      'ORDER BY cash_usd LIMIT 1", "answer_column": "cash_usd", "explanation": "x"}')
+    assert ask("q")["answer"] == "EUR: 75,413.37 USD"
+
+
+@pytest.mark.parametrize("sql, column", [("SELECT txn_id, amount_usd FROM txn_clean WHERE txn_id = 'T0127'", "amount_usd"),
+                                         ("SELECT sum(amount_usd) AS fee_usd FROM txn_clean WHERE currency = 'CHF'", "fee_usd")])
+def test_an_answer_that_is_only_t0127_says_it_has_no_rate(monkeypatch, sql, column):  # was "No matching records"
+    import json
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    r = ask("q")
+    assert r["refused"] and r["reason"] == "Fee T0127, CHF 31.47, has no USD rate."
+
+
+@pytest.mark.parametrize("sql", ["SELECT * FROM accounts, json_execute_serialized_sql(json_serialize_sql('SELECT current_date AS d'))",
+                                 "SELECT current_setting('temp_directory') AS t FROM accounts",
+                                 "SELECT * FROM accounts, pragma_table_info('accounts')"])
+def test_more_functions_that_run_sql_or_show_paths_are_refused(sql):
+    with pytest.raises(ValueError, match="query"): check_sql(sql)
+
+
+@pytest.mark.parametrize("sql, column", [("SELECT txn_id, amount_usd FROM txn_clean ORDER BY amount_usd DESC LIMIT 1", "amount_usd"),
+                                         ("SELECT count(*) AS n FROM txn_clean WHERE amount_usd > 1000", "n")])
+def test_t0127_at_any_real_rate_would_not_change_these(monkeypatch, sql, column):  # the 1e12 probe topped every ranking
+    import json
+    fake(monkeypatch, json.dumps({"sql": sql, "answer_column": column, "explanation": "x"}))
+    assert "T0127" not in ask("q")["answer"]
+
+
+def test_a_fee_ranking_t0127_could_flip_gets_the_note(monkeypatch):  # ACC-3 334.71 + T0127 passes ACC-2's 371.25
+    fake(monkeypatch, '{"sql": "SELECT account_id, sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = \'FEE\' '
+                      'GROUP BY account_id ORDER BY fees_usd DESC LIMIT 1", "answer_column": "account_id", "explanation": "x"}')
+    assert ask("q")["answer"].endswith(T0127_NOTE)
+
+
+def test_a_conversion_date_is_not_the_period(monkeypatch):  # Q2 fees at the Nov 30 rate said "measured to 2026-11-30"
+    fake(monkeypatch, '{"sql": "SELECT sum(t.amount_usd) / f.rate AS fees_eur FROM txn_clean t, fx_on(DATE \'2026-11-30\') f '
+                      'WHERE t.type = \'FEE\' AND t.date BETWEEN DATE \'2026-04-01\' AND DATE \'2026-06-30\' AND f.currency = \'EUR\' '
+                      'GROUP BY f.rate", "answer_column": "fees_eur", "explanation": "x"}')
+    assert "measured to" not in ask("q")["answer"]

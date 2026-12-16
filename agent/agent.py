@@ -151,7 +151,9 @@ RULES
   or the converted total when another currency is asked.
 - A share of the portfolio for any asset class (equity, bond or cash) = that class's value_usd / sum(value_usd) x 100
   over the breakdown(d) rows in scope, as equity_share_pct, bond_share_pct or cash_share_pct.
-  breakdown(d) already has the cash rows: never add cash(d) to it, and never use holdings(d) for a share of the portfolio.
+  breakdown(d) already has the cash rows: never add cash(d) to it, and never use holdings(d) alone for an asset-class share.
+  A security's share of the portfolio = the sum of its holdings(d) value_usd over every account holding it
+  / sum(breakdown(d) value_usd) x 100, as one number.
   For equity or bond also select its share of securities only (class / (equity + bond) x 100), as
   equity_share_of_securities_pct or bond_share_of_securities_pct.
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
@@ -165,9 +167,9 @@ RULES
 - Fees, dividends, interest, deposits and withdrawals come from txn_clean filtered by type; amounts are positive.
   The only type values are {", ".join(f"'{t}'" for t in TXN_TYPES)}.
   Fees by account group by account_id and currency, so the CHF fee T0127 shows as its own row with NULL fees_usd.
-  A single fee total leaves T0127 out (it has no USD rate): say so in the explanation.
-- Dividend yield uses dividend_yield(start, end), pooled over every account holding the security; there is no
-  per-account yield, so use cannot_answer for one. "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
+  A single fee total leaves T0127 out (it has no USD rate); the answer notes it.
+- Dividend yield uses dividend_yield(start, end), pooled over every account holding the security;
+  there is no per-account or whole-portfolio yield, so use cannot_answer for those. "The bond fund" is ambiguous: USBF and EUBF are both bond funds, so return both.
 - Report amounts in USD unless the question asks for the account's own currency; then also select the currency column.
   USD amounts come from the _usd columns (amount_usd), never from amount, which is in the account's currency.
   Sum local-currency amounts per currency (GROUP BY currency): never add amounts in different currencies (T0127 is a
@@ -182,7 +184,8 @@ RULES
   Do not round; code formats the numbers.
 - Never wrap an answer in coalesce(..., 0): a missing value must stay NULL.
 - Do not use current_date, now() or today().
-- Use cannot_answer when the question needs dates outside the data, an account, security or currency that does not exist,
+- Use cannot_answer when the question needs a date or a whole period outside the data
+  (a period that only runs past {LAST_DATE} is answered to {LAST_DATE}), an account, security or currency that does not exist,
   outside facts (benchmarks, taxes, forecasts, news), or asks to change data. Never guess.
 
 EXAMPLES
@@ -210,7 +213,7 @@ ALLOWED_DIGITS = re.compile(
 # Every answer must read the data: FROM or JOIN one of the objects, or call data_first()/data_last(). A SELECT of
 # typed-in figures would pass for a computed answer, and a bare name could be a column alias ("13500 AS cash").
 # query('...') runs SQL these checks never see (today() got through); duckdb_settings() shows home and temp paths.
-OTHER_SQL = re.compile(r'\b(?:query|query_table|duckdb_\w+)"?\s*\(', re.I)
+OTHER_SQL = re.compile(r'\b(?:query|query_table|json_execute_serialized_sql|current_setting|pragma_\w+|duckdb_\w+)"?\s*\(', re.I)
 DATA_READ = re.compile(r'\b(?:from|join)\s+(?:"?main"?\.)?"?(?:'
                        + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
                        + r")\b|\bdata_(?:first|last)\s*\(", re.I)
@@ -252,7 +255,8 @@ def check_sql(sql):
     if CLOCK.search(code):
         raise ValueError(f"Do not use the current date or time; the latest data date is DATE '{LAST_DATE}'.")
     if OTHER_SQL.search(code):
-        raise ValueError("Do not use query(), query_table() or duckdb_*() functions; read the data objects in the prompt.")
+        raise ValueError("Do not use query(), query_table(), json_execute_serialized_sql(), current_setting(), pragma_*() "
+                         "or duckdb_*() functions; read the data objects in the prompt.")
     if not DATA_READ.search(code):
         raise ValueError("Read the answer from the data objects in the prompt; do not type figures into the SQL.")
     return sql.strip()
@@ -321,14 +325,14 @@ def format_value(value, column, unit=True):
     return text
 
 
-def row_labels(columns, rows, i, unit=True):
+def row_labels(columns, rows, i, unit=True, picked=False):
     """What names each row, e.g. "ACC-3", "ACC-3 CHF" or "ACC-2 2026-01-07": its id and date columns, else its other
     text. A period_start or period_end date only echoes the question. In a list, a column with the same value in every row names
     nothing and is left out; a single row's scope 'ALL' (the whole portfolio) is left out too."""
     single = len(rows) == 1
     own_unit = unit and has_unit(columns[i])
     keep = [j for j in range(len(columns)) if j != i
-            and not (single and own_unit and columns[j].lower() == "currency")  # one row: "EUR: 3,076.56 USD" misleads
+            and not (single and own_unit and not picked and columns[j].lower() == "currency")  # "EUR: 3,076.56 USD" misleads
             and (single or len({row[j] for row in rows}) > 1
                  or (columns[j].lower() == "currency" and not own_unit))]  # "2 GBP: 80.57": the only unit there
 
@@ -357,7 +361,7 @@ def format_answer(columns, rows, column, truncated, sql=""):
     currencies = {str(row[k]).lower() for row in rows for k, c in enumerate(columns) if c.lower() == "currency"}
     # fees_eur beside a CHF row, with no FX rate read, is a local sum named after the account, not euros
     unit = name[-4:] not in ("_eur", "_gbp", "_chf") or not currencies - {name[-3:]} or bool(FX_READ.search(code_only(sql)))
-    labels = row_labels(columns, shown, i, unit)
+    labels = row_labels(columns, shown, i, unit, picked=bool(re.search(r"\blimit\b", code_only(sql), re.I)))
     for row, label in zip(shown, labels):
         text = format_value(row[i], column, unit)
         # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
@@ -367,7 +371,8 @@ def format_answer(columns, rows, column, truncated, sql=""):
         answer += f" … ({'more than ' + str(MAX_ROWS) if truncated else len(rows)} rows)"
     ends = {row[j] for row in rows for j, c in enumerate(columns) if c.lower() == "period_end"} - {None}
     # "interest in Q4 2026" summed to 2026-12-31 with no period_end column: the data stops at 2026-11-30 all the same
-    past = not ends and max(DATE_LITERAL.findall(without_comments(sql)), default="") >= str(LAST_DATE)
+    period_sql = re.sub(r"\b(?:fx_on|price_on)\s*\(\s*(?:DATE\s*)?'[^']*'\s*\)", "", without_comments(sql), flags=re.I)
+    past = not ends and max(DATE_LITERAL.findall(period_sql), default="") >= str(LAST_DATE)
     if past or str(LAST_DATE) in ends:  # "Q4 2026" was cut short at the data end, or ran to it
         if past or len(ends) == 1:
             note = f"(measured to {LAST_DATE}, the last day of data)"
@@ -389,23 +394,35 @@ def unrated():
     return [f"{t.lower()} {i}, {c} {a:,.2f}" for i, t, c, a in rows]
 
 
-def left_out_note(sql, column, rows):
-    """A USD sum skips T0127 without a word. Run the SQL again as if it had a huge rate: if the answer column changes,
-    T0127 was in scope, so the answer says it was left out. Counts and local-currency sums never change."""
+def unrated_in_scope(sql, column, rows):
+    """Would the answer change if T0127 had a USD rate? A USD sum skips it without a word, so rerun the SQL as if it
+    had the highest rate in the data: a real rate, so it cannot top a ranking or pass a threshold it never could.
+    Counts and local-currency sums never change."""
     sql = without_comments(sql).strip()
     if not unrated() or not re.search(r"\bamount_usd\b", code_only(sql), re.I):
-        return ""
-    shadow = "txn_clean AS (SELECT * REPLACE (coalesce(amount_usd, 1e12) AS amount_usd) FROM main.txn_clean)"
+        return False
+    shadow = ("txn_clean AS (SELECT * REPLACE (coalesce(amount_usd, amount * (SELECT max(rate_to_usd) FROM main.fx_rates)) "
+              "AS amount_usd) FROM main.txn_clean)")
     head = re.match(r"with\s+(?:recursive\s+)?", sql, re.I)
     probe = f"{sql[:head.end()]}{shadow}, {sql[head.end():]}" if head else f"WITH {shadow} {sql}"
     try:
         columns, probed, _ = run_sql(probe)
         i = columns.index(column)
-    except Exception:  # ponytail: a probe that cannot run leaves the note out
-        return ""
-    if sorted(map(repr, (r[i] for r in probed))) == sorted(map(repr, (r[i] for r in rows))):
+    except Exception:  # ponytail: a probe that cannot run counts as no change, so no note
+        return False
+    return sorted(map(repr, (r[i] for r in probed))) != sorted(map(repr, (r[i] for r in rows)))
+
+
+def left_out_note(sql, column, rows):
+    if not unrated_in_scope(sql, column, rows):
         return ""
     return ("; " if len(rows) > 1 else " ") + f"(leaves out {' and '.join(unrated())}, which has no USD rate)"
+
+
+def unrated_reason():
+    """Why an answer that is only T0127 has no USD figure: "Fee T0127, CHF 31.47, has no USD rate." """
+    items = " and ".join(unrated())
+    return f"{items[0].upper()}{items[1:]}, {'has' if len(unrated()) == 1 else 'have'} no USD rate."
 
 
 def clean_text(text, fallback, question=""):
@@ -479,7 +496,7 @@ def ask(question, config=None):
         result.update(columns=columns, rows=rows, truncated=truncated, answer_column=column, error=None)
         i = columns.index(column)
         if all(row[i] is None for row in rows):  # also true when there are no rows
-            result.update(refused=True, reason=empty_reason(sql, rows))
+            result.update(refused=True, reason=unrated_reason() if unrated_in_scope(sql, column, rows) else empty_reason(sql, rows))
         else:
             result["answer"] = format_answer(columns, rows, column, truncated, sql) + left_out_note(sql, column, rows)
             result["explanation"] = clean_text(obj.get("explanation"), FALLBACK_EXPLANATION, question) + COVERAGE_NOTE
