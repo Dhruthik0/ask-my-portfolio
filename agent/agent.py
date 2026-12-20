@@ -66,6 +66,20 @@ OBJECTS = [
 
 EXAMPLES = [
     {
+        "question": "What was the market value of Tomas Novak's accounts on 2026-05-15?",
+        "sql": "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd "
+               "FROM account_value(DATE '2026-05-15') WHERE owner = 'Tomas Novak'",
+        "answer_column": "securities_usd",
+    },
+    {
+        "question": "What percentage of the whole portfolio was in bonds on 2026-03-13?",
+        "sql": "SELECT sum(CASE WHEN asset_class = 'bond' THEN value_usd ELSE 0 END) "
+               "/ sum(CASE WHEN asset_class <> 'cash' THEN value_usd ELSE 0 END) * 100 AS bond_share_of_securities_pct, "
+               "sum(CASE WHEN asset_class = 'bond' THEN value_usd ELSE 0 END) / sum(value_usd) * 100 AS bond_share_pct "
+               "FROM breakdown(DATE '2026-03-13')",
+        "answer_column": "bond_share_of_securities_pct",
+    },
+    {
         "question": "What was the portfolio worth on 2026-03-31?",
         "sql": "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd "
                "FROM account_value(DATE '2026-03-31')",
@@ -154,15 +168,24 @@ RULES
   except local-currency amounts, which group by currency: sum over their accounts (txn_clean has no owner column,
   so join accounts), and for a return read the modified_dietz row with scope = the owner's name. List each account
   only when asked.
-- Portfolio or market value = securities + cash. Select securities_usd, cash_usd and total_usd together; answer_column total_usd,
-  or the converted total when another currency is asked.
-- A share of the portfolio for any asset class (equity, bond or cash) = that class's value_usd / sum(value_usd) x 100
-  over the breakdown(d) rows in scope, as equity_share_pct, bond_share_pct or cash_share_pct.
+- A portfolio, owner or account value comes from account_value(d): select securities_usd, cash_usd and total_usd together,
+  under those names. "Market value" = units x price x FX, securities only: answer_column securities_usd, unless the question
+  asks for cash in: then total_usd. Any other value or worth = securities + cash: answer_column total_usd, unless the
+  question leaves cash out: then securities_usd. When another currency is asked, convert the column this rule picks
+  (securities_usd for market value) and answer with that.
+  A question asks for cash in only when it names cash ("including cash", "with cash", "plus cash"). "Total", "all
+  accounts", "whole", "combined" and "portfolio" do not: "total market value" answers with securities_usd.
+- A share of the portfolio for any asset class (equity, bond or cash) comes from the breakdown(d) rows in scope.
   breakdown(d) already has the cash rows: never add cash(d) to it, and never use holdings(d) alone for an asset-class share.
-  A security's share = its holdings(d) value_usd summed over the accounts in scope / sum(breakdown(d) value_usd)
-  over the same accounts x 100, as one number (for the whole portfolio, all accounts).
-  For equity or bond also select its share of securities only (class / (equity + bond) x 100), as
-  equity_share_of_securities_pct or bond_share_of_securities_pct.
+  Cash: cash value_usd / sum(value_usd) x 100, as cash_share_pct.
+  Equity or bond: select its share of securities only (class / (equity + bond) x 100), as equity_share_of_securities_pct
+  or bond_share_of_securities_pct, and its share with cash (class / sum(value_usd) x 100), as equity_share_pct or bond_share_pct.
+  A security's share = its holdings(d) value_usd summed over the accounts in scope / sum(holdings(d) value_usd)
+  over the same accounts x 100, as security_share_of_securities_pct, and also / sum(breakdown(d) value_usd) over the
+  same accounts x 100, as security_share_pct: one row (for the whole portfolio, all accounts).
+  Sum a class or a security as sum(CASE WHEN ... THEN value_usd ELSE 0 END): one not held is a 0 share, not missing.
+  For an equity, bond or security share, answer with the share of securities only, unless the question names cash
+  (as for values): then the share with cash. "The total portfolio" or "the whole portfolio" does not name cash.
 - Returns use modified_dietz(start, end); it already excludes deposits and withdrawals. Answer with its return_pct as it
   is: never add, average or recompute return_pct across rows or from its parts. The dollar gain over the period is
   v_end_usd - v_start_usd - net_flow_usd from the same row.
@@ -223,7 +246,7 @@ ALLOWED_DIGITS = re.compile(
 # typed-in figures would pass for a computed answer, and a bare name could be a column alias ("13500 AS cash").
 # query('...') runs SQL these checks never see (today() got through); duckdb_settings() shows home and temp paths.
 OTHER_SQL = re.compile(r'\b(?:(?:query|query_table|json_execute_serialized_sql|current_setting)"?\s*\(|(?:pragma|pg|duckdb)_\w+)', re.I)
-DATA_READ = re.compile(r'\b(?:from|join)\s+(?:"?main"?\.)?"?(?:'
+DATA_READ = re.compile(r'\b(?:from|join|lateral)\s+(?:"?main"?\.)?"?(?:'
                        + "|".join(sorted({sig.split("(")[0] for sig, *_ in OBJECTS} | {"fx_on", "price_on"}))
                        + r")\b|\bdata_(?:first|last)\s*\(", re.I)
 # Lists, structs, maps, unions, blobs and bit strings can be huge, and are converted whole when fetched.
@@ -324,6 +347,18 @@ def run_sql(sql):
 FX_READ = re.compile(r"\bfx_(?:on|rates)\b", re.I)
 
 
+# A value or a share is shown both ways; the model's answer column (from the prompt rules) leads:
+# "market value" with securities only, as the brief defines it, "worth" with cash too.
+# answer column -> (the other reading's column, its label in the answer)
+OTHER_READING = {"securities_usd": ("total_usd", "with cash"), "total_usd": ("securities_usd", "securities only"),
+                 "equity_share_of_securities_pct": ("equity_share_pct", "with cash"),
+                 "equity_share_pct": ("equity_share_of_securities_pct", "securities only"),
+                 "bond_share_of_securities_pct": ("bond_share_pct", "with cash"),
+                 "bond_share_pct": ("bond_share_of_securities_pct", "securities only"),
+                 "security_share_of_securities_pct": ("security_share_pct", "with cash"),
+                 "security_share_pct": ("security_share_of_securities_pct", "securities only")}
+
+
 def has_unit(column):
     return column.lower()[-4:] in ("_usd", "_eur", "_gbp", "_chf", "_pct")
 
@@ -353,7 +388,10 @@ def row_labels(columns, rows, i, unit=True, picked=False, usd_return=False):
     nothing and is left out; a single row's scope 'ALL' (the whole portfolio) is left out too."""
     single = len(rows) == 1
     own_unit = unit and has_unit(columns[i])
-    keep = [j for j in range(len(columns)) if j != i
+    beside = {OTHER_READING.get(columns[i].lower(), (None,))[0]}  # shown beside the figure, not as its name
+    if columns[i].lower() in ("securities_usd", "total_usd"):
+        beside.add("cash_usd")  # selected with every value, as the prompt asks
+    keep = [j for j in range(len(columns)) if j != i and columns[j].lower() not in beside
             and not (single and own_unit and not picked and columns[j].lower() == "currency")  # "EUR: 3,076.56 USD" misleads
             and (single or len({row[j] for row in rows}) > 1
                  or (columns[j].lower() == "currency" and not own_unit))]  # "2 GBP: 80.57": the only unit there
@@ -392,8 +430,12 @@ def format_answer(columns, rows, column, truncated, sql="", limit=10):
     local = (SECURITY_CURRENCY[min(named)] if len(named) == 1 and "currency" not in [c.lower() for c in columns]
              and not has_unit(column) and re.search(r"price|close|cost|gain|value|proceeds", name)
              and not re.search(r"_(?:usd|eur|gbp|chf)\b", code, re.I) and not FX_READ.search(code) else None)
+    other, other_label = OTHER_READING.get(name, (None, None))
+    j = next((k for k, c in enumerate(columns) if c.lower() == other), None)
     for row, label in zip(shown, labels):
         text = format_value(row[i], column, unit, usd_return) + (f" {local}" if local and isinstance(row[i], float) else "")
+        if j is not None:  # "631,818.64 USD (with cash: 1,011,411.53 USD)"
+            text += f" ({other_label}: {format_value(row[j], columns[j], unit, usd_return)})"
         # A text answer (an id) comes first: "ACC-4: -8.17%"; a figure comes after its name: "ACC-3: 1.76%".
         parts.append((f"{text}: {label}" if isinstance(row[i], str) else f"{label}: {text}") if label else text)
     answer = "; ".join(parts)
@@ -527,6 +569,17 @@ def ask(question, config=None):
             column = next((c for c in columns if c.lower() == wanted), None)
             if column is None:
                 raise ValueError(f"answer_column {obj.get('answer_column')!r} is not one of the result columns {columns}.")
+            other = OTHER_READING.get(column.lower(), (None,))[0]
+            # a value pair comes from account_value; a total_usd summed over holdings has no cash reading
+            source = "account_value" if column.lower() in ("securities_usd", "total_usd") else "breakdown|holdings"
+            if (other and other not in [c.lower() for c in columns] and attempt < MAX_CALLS  # the last call, or past the time limit, answers with one
+                    and time.perf_counter() - started <= DEADLINE_SECONDS
+                    and re.search(rf"\b(?:{source})\s*\(", code_only(sql), re.I)):
+                raise ValueError(f"Also select {other} beside {column}, so the answer shows both readings.")
+            k = next((k for k, c in enumerate(columns) if c.lower() == other), None)
+            i = columns.index(column)
+            if k is not None and all(row[i] is None for row in rows):
+                column = columns[k]  # a share of an account that held only cash: 0.00% with cash, none of securities
         except (ValueError, duckdb.Error) as e:
             result["error"] = str(e)
             messages += [

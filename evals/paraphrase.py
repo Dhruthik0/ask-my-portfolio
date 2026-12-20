@@ -4,6 +4,8 @@ right answer however a question is worded.
 
 Expected answers come from evals/expected.py's pandas functions, never from the agent; this module only
 imports the agent inside main(), to run the questions.
+Expected answers follow the current rules: "market value" and equity/bond/security shares are securities only unless a
+wording names cash, so p01 w3 and p42 w1/w3 have their own answers (want_for). Older rows were scored when they included cash.
 Run: .venv/bin/python -m evals.paraphrase [--configs gemini groq] [--pause 6] [--retry-errors]
 Writes evals/paraphrase_results.json and evals/PARAPHRASE.md.
 """
@@ -258,7 +260,16 @@ def expected():
         "p43": v0630["ACC-2"]["cash"] / sum(v0630["ACC-2"].values()) * 100,
         "p44": {a: v1130[a]["equity"] for a in ALL},
         "p45": None, "p46": None, "p47": None, "p48": None, "p49": None, "p50": None,
+        # a wording that says "market value" (securities only, as the brief defines it) or that names cash
+        "p01#3": sum(x["equity"] + x["bond"] for x in value(d("2026-05-29")).values()),
+        "p42#1": sum(x["bond"] for x in v0930.values()) / sum(x["equity"] + x["bond"] for x in v0930.values()) * 100,
+        "p42#3": sum(x["bond"] for x in v0930.values()) / sum(x["equity"] + x["bond"] for x in v0930.values()) * 100,
     }
+
+
+def want_for(want, qid, variant):
+    """The expected answer for one wording: its own if it has one ("p42#1"), else the question's."""
+    return want.get(f"{qid}#{variant + 1}", want[qid])
 
 
 def score_one(kind, want, result, no_match):
@@ -393,8 +404,8 @@ def main():
         for n, (qid, kind, v, text) in enumerate(todo, 1):
             if n > 1:
                 time.sleep(args.pause)
-            rec = ask_one(text, kind, want[qid], c, NO_MATCH)
-            rec.update(id=qid, variant=v, question=text, expected_text=str(want[qid])[:80])
+            rec = ask_one(text, kind, want_for(want, qid, v), c, NO_MATCH)
+            rec.update(id=qid, variant=v, question=text, expected_text=str(want_for(want, qid, v))[:80])
             old = done.get((qid, v))
             if not (is_provider_error(rec) and old and not is_provider_error(old)):  # a rate limit never erases an answer
                 done[(qid, v)] = rec

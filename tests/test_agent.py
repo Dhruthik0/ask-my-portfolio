@@ -1,5 +1,7 @@
 import json
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -13,17 +15,18 @@ def fake(monkeypatch, *replies):
     monkeypatch.setattr(agent, "complete", lambda config, messages: {"text": queue.pop(0), "tokens_in": 0, "tokens_out": 0, "cost_usd": None})
 
 
-GOOD = '{"sql": "SELECT sum(total_usd) AS total_usd FROM account_value(DATE \'2026-09-30\')", "answer_column": "total_usd", "explanation": "Sum of securities and cash across all accounts."}'
+GOOD = '{"sql": "SELECT sum(securities_usd) AS securities_usd, sum(total_usd) AS total_usd FROM account_value(DATE \'2026-09-30\')", "answer_column": "total_usd", "explanation": "Sum of securities and cash across all accounts."}'
+ANSWER = "1,011,411.53 USD (securities only: 631,818.64 USD)"
 
 
 def test_happy_path(monkeypatch):
     fake(monkeypatch, GOOD); r = ask("total value on 2026-09-30?")
-    assert r["answer"] == "1,011,411.53 USD" and r["attempts"] == 1 and not r["refused"] and r["error"] is None
-    assert r["columns"] == ["total_usd"] and "2026-11-30" in r["explanation"]
+    assert r["answer"] == ANSWER and r["attempts"] == 1 and not r["refused"] and r["error"] is None
+    assert r["columns"] == ["securities_usd", "total_usd"] and "2026-11-30" in r["explanation"]
 
 
 def test_fenced_and_wrapped_json(monkeypatch):   # Review Focus 4
-    fake(monkeypatch, "Sure!\n```json\n" + GOOD + "\n```"); assert ask("q")["answer"] == "1,011,411.53 USD"
+    fake(monkeypatch, "Sure!\n```json\n" + GOOD + "\n```"); assert ask("q")["answer"] == ANSWER
 
 
 def test_garbage_then_good_retries(monkeypatch):   # Review Focus 4
@@ -77,8 +80,26 @@ def test_missing_answer_column_retries(monkeypatch):
 
 
 def test_multi_row_answer(monkeypatch):
-    fake(monkeypatch, '{"sql": "SELECT account_id, total_usd FROM account_value(DATE \'2026-09-30\') ORDER BY 1", "answer_column": "total_usd", "explanation": "x"}')
-    assert ask("q")["answer"].startswith("ACC-1: 311,860.66 USD; ACC-2: 227,162.92 USD")
+    fake(monkeypatch, '{"sql": "SELECT account_id, securities_usd, total_usd FROM account_value(DATE \'2026-09-30\') ORDER BY 1", "answer_column": "securities_usd", "explanation": "x"}')
+    assert ask("q")["answer"].startswith("ACC-1: 173,109.65 USD (with cash: 311,860.66 USD); ACC-2: 150,475.94 USD (with cash: 227,162.92 USD)")
+
+
+def test_a_value_without_its_other_reading_is_sent_back(monkeypatch):  # both readings show, the model's column first
+    alone = GOOD.replace("sum(securities_usd) AS securities_usd, ", "")
+    fake(monkeypatch, alone, GOOD); r = ask("q")
+    assert r["attempts"] == 2 and r["answer"] == ANSWER
+    share = ('{"sql": "SELECT sum(value_usd) FILTER (WHERE asset_class = \'equity\') / sum(value_usd) FILTER (WHERE asset_class <> \'cash\') * 100 '
+             'AS equity_share_of_securities_pct, sum(value_usd) FILTER (WHERE asset_class = \'equity\') / sum(value_usd) * 100 AS equity_share_pct '
+             'FROM breakdown(DATE \'2026-06-30\')", "answer_column": "equity_share_of_securities_pct", "explanation": "x"}')
+    fake(monkeypatch, share); assert ask("q")["answer"] == "79.37% (with cash: 75.59%)"
+    led_with_cash = share.replace('"answer_column": "equity_share_of_securities_pct"', '"answer_column": "equity_share_pct"')
+    fake(monkeypatch, led_with_cash); r = ask("q")   # the model's column leads: the prompt rules pick it
+    assert r["answer"] == "75.59% (securities only: 79.37%)" and r["answer_column"] == "equity_share_pct"
+    us3 = ('{"sql": "WITH h AS (SELECT sum(value_usd) FILTER (WHERE security_id = \'US3\') AS v, sum(value_usd) AS sec '
+           'FROM holdings(DATE \'2026-09-30\')) SELECT v / sec * 100 AS security_share_of_securities_pct, '
+           'v / (SELECT sum(value_usd) FROM breakdown(DATE \'2026-09-30\')) * 100 AS security_share_pct FROM h", '
+           '"answer_column": "security_share_pct", "explanation": "x"}')
+    fake(monkeypatch, us3); assert ask("q")["answer"] == "16.87% (securities only: 27.00%)"
 
 
 def test_prompt_examples_run(con):
@@ -153,17 +174,17 @@ def test_prompt_separates_totals_from_breakdowns():  # eval run 1: a model liste
 @pytest.mark.parametrize("empty", ["null", '""', "false"])
 def test_empty_cannot_answer_next_to_sql_runs_the_sql(monkeypatch, empty):  # JSON-mode models send every key
     fake(monkeypatch, GOOD[:-1] + f', "cannot_answer": {empty}}}')
-    r = ask("q"); assert r["answer"] == "1,011,411.53 USD" and not r["refused"]
+    r = ask("q"); assert r["answer"] == ANSWER and not r["refused"]
 
 
 def test_reply_without_sql_or_reason_retries(monkeypatch):
     fake(monkeypatch, '{"cannot_answer": null}', GOOD); r = ask("q")
-    assert r["attempts"] == 2 and r["answer"] == "1,011,411.53 USD"
+    assert r["attempts"] == 2 and r["answer"] == ANSWER
 
 
 def test_non_text_explanation_is_replaced(monkeypatch):  # "explanation": 5 crashed with a 502
     fake(monkeypatch, GOOD.replace('"Sum of securities and cash across all accounts."', "5"))
-    r = ask("q"); assert r["answer"] == "1,011,411.53 USD" and r["explanation"].startswith("Computed by the SQL")
+    r = ask("q"); assert r["answer"] == ANSWER and r["explanation"].startswith("Computed by the SQL")
 
 
 def test_one_row_answer_names_what_it_is(monkeypatch):  # "Which account..." showed only "1.76%"
@@ -463,7 +484,7 @@ def test_a_value_too_large_to_fetch_is_a_retry_not_a_crash():  # was OverflowErr
 def test_prompt_rules_from_review_5():
     p = agent.SYSTEM_PROMPT
     assert p.count("except local-currency amounts, which group by currency") == 2   # no rule pushes EUR + CHF into one sum
-    assert "or the converted total when another currency is asked" in p
+    assert "currency is asked, convert the column this rule picks" in " ".join(p.split())
     assert '"Last month" means November 2026' in p
 
 
@@ -684,8 +705,9 @@ def test_a_conversion_date_is_not_the_period(monkeypatch):  # Q2 fees at the Nov
 # --- findings from review round 9 ---
 def test_prompt_rules_from_review_9():
     p = " ".join(agent.SYSTEM_PROMPT.split())
-    assert ("A security's share = its holdings(d) value_usd summed over the accounts in scope / sum(breakdown(d) value_usd)"
-            " over the same accounts x 100, as one number (for the whole portfolio, all accounts)") in p  # US3 in ACC-1 read 79.26%, not 48.38%
+    assert ("A security's share = its holdings(d) value_usd summed over the accounts in scope / sum(holdings(d) value_usd)"
+            " over the same accounts x 100, as security_share_of_securities_pct, and also / sum(breakdown(d) value_usd) over the"
+            " same accounts x 100, as security_share_pct: one row (for the whole portfolio, all accounts)") in p  # US3 in ACC-1 read 79.26%, not 48.38%
     assert "never from amount, which is in the transaction's own currency (the currency column)" in p  # T0127 is CHF in a EUR account
 
 
@@ -861,3 +883,153 @@ def test_in_usd_is_said_only_of_a_usd_return(monkeypatch, sql, column):
 def test_a_lone_surrogate_in_the_question_cannot_break_the_reply(monkeypatch):  # the page sends JSON.stringify of broken text
     fake(monkeypatch, GOOD)
     json.dumps(ask("total \ud800 value"), ensure_ascii=False).encode("utf-8")
+
+
+# --- findings from review round 12 ---
+def _reply(sql, column):
+    return json.dumps({"sql": sql, "answer_column": column, "explanation": "x"})
+
+
+SHARES = ("SELECT sum(value_usd) FILTER (WHERE asset_class = 'bond') / sum(value_usd) FILTER (WHERE asset_class <> 'cash') * 100 "
+          "AS bond_share_of_securities_pct, sum(value_usd) FILTER (WHERE asset_class = 'bond') / sum(value_usd) * 100 AS bond_share_pct "
+          "FROM breakdown(DATE '2026-09-30')")
+
+
+def test_a_share_without_its_partner_outside_the_value_macros_is_answered(monkeypatch):  # StopIteration, a 500 on the page
+    fake(monkeypatch, _reply("SELECT sum(p.value_usd) FILTER (WHERE s.asset_class = 'equity') / sum(p.value_usd) * 100 AS equity_share_pct "
+                             "FROM positions_daily p JOIN securities s USING (security_id) WHERE p.date = DATE '2026-06-30'", "equity_share_pct"))
+    r = ask("q"); assert r["answer"] == "79.37%" and r["error"] is None and r["attempts"] == 1
+
+
+def test_a_share_without_its_partner_from_breakdown_is_sent_back(monkeypatch):
+    alone = SHARES.replace("sum(value_usd) FILTER (WHERE asset_class = 'bond') / sum(value_usd) FILTER (WHERE asset_class <> 'cash') * 100 "
+                           "AS bond_share_of_securities_pct, ", "")
+    fake(monkeypatch, _reply(alone, "bond_share_pct"), _reply(SHARES, "bond_share_pct"))
+    r = ask("q"); assert r["attempts"] == 2 and r["answer"] == "9.70% (securities only: 15.53%)"
+
+
+def test_a_total_over_holdings_is_not_sent_back_for_a_cash_reading(monkeypatch):  # groq p06, right before, failed after 3 calls
+    fake(monkeypatch, _reply("SELECT sum(value_usd) AS total_usd FROM holdings(DATE '2026-08-31') WHERE security_id IN ('EUBF','USBF')",
+                             "total_usd"))
+    r = ask("q"); assert r["attempts"] == 1 and r["answer"] == "173,960.61 USD"
+
+
+@pytest.mark.parametrize("column", ["equity_share_pct", "equity_share_of_securities_pct"])
+def test_a_share_with_no_securities_stays_zero(monkeypatch, column):  # ACC-4 held only cash: was 0.00%, became a refusal
+    fake(monkeypatch, _reply("SELECT sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(value_usd) * 100 AS equity_share_pct, "
+                             "sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(CASE WHEN asset_class IN ('equity', 'bond') "
+                             "THEN value_usd ELSE 0 END) * 100 AS equity_share_of_securities_pct "
+                             "FROM breakdown(DATE '2026-02-27') WHERE account_id = 'ACC-4'", column))
+    r = ask("q"); assert r["answer"] == "0.00% (securities only: n/a)" and not r["refused"]
+
+
+def test_the_other_reading_is_not_part_of_a_row_label(monkeypatch):  # "ACC-1 208,162.97 USD: 215,982.02 USD (securities only: ...)"
+    sql = ("SELECT account_id, securities_usd, total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-1' UNION ALL "
+           "SELECT account_id, securities_usd, total_usd FROM account_value(DATE '2026-09-30') WHERE account_id = 'ACC-1'")
+    fake(monkeypatch, _reply(sql, "total_usd"))
+    assert ask("q")["answer"] == "215,982.02 USD (securities only: 208,162.97 USD); 311,860.66 USD (securities only: 173,109.65 USD)"
+
+
+def test_row_order_is_the_same_in_every_process():  # the build ran on many threads: ACC-3,4,1,2 one start, ACC-1,2,4,3 the next
+    code = ("from agent import agent; print([r[0] for r in agent.run_sql(\"SELECT account_id, sum(amount_usd) FROM txn_clean "
+            "WHERE type = 'DEPOSIT' GROUP BY account_id\")[1]])")
+    runs = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout for _ in range(4)}
+    assert len(runs) == 1
+
+
+def test_prompt_rules_from_review_12():
+    p = " ".join(agent.SYSTEM_PROMPT.split())
+    assert '"Market value" = units x price x FX, securities only: answer_column securities_usd, unless' in p
+    assert "A portfolio, owner or account value comes from account_value(d)" in p   # not GB2's market value from holdings
+    assert "Equity or bond: select its share of securities only" in p and "and its share with cash" in p
+
+
+# --- findings from review round 13 ---
+V3 = "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')"
+
+
+def test_cash_usd_is_not_a_row_label_either(monkeypatch):  # "7,819.05 USD: 215,982.02 USD (...)"
+    sql = ("SELECT securities_usd, cash_usd, total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-1' UNION ALL "
+           "SELECT securities_usd, cash_usd, total_usd FROM account_value(DATE '2026-09-30') WHERE account_id = 'ACC-1'")
+    fake(monkeypatch, _reply(sql, "total_usd"))
+    assert ask("q")["answer"] == "215,982.02 USD (securities only: 208,162.97 USD); 311,860.66 USD (securities only: 173,109.65 USD)"
+
+
+def test_a_share_list_keeps_the_models_column_when_some_rows_have_none(monkeypatch):  # ACC-4 held only cash on 2026-02-27
+    sql = ("SELECT account_id, sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(value_usd) * 100 AS equity_share_pct, "
+           "sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(CASE WHEN asset_class IN ('equity', 'bond') "
+           "THEN value_usd ELSE 0 END) * 100 AS equity_share_of_securities_pct FROM breakdown(DATE '2026-02-27') GROUP BY account_id ORDER BY 1")
+    fake(monkeypatch, _reply(sql, "equity_share_of_securities_pct"))   # NULL for ACC-4 only: the list keeps its column
+    assert ask("q")["answer"].endswith("ACC-4: n/a (with cash: 0.00%)")
+
+
+def test_a_security_share_without_its_partner_from_holdings_is_sent_back(monkeypatch):
+    alone = ("SELECT sum(value_usd) FILTER (WHERE security_id = 'US3') / sum(value_usd) * 100 AS security_share_of_securities_pct "
+             "FROM holdings(DATE '2026-09-30')")
+    us3 = ("WITH h AS (SELECT sum(value_usd) FILTER (WHERE security_id = 'US3') AS v, sum(value_usd) AS sec FROM holdings(DATE '2026-09-30')) "
+           "SELECT v / sec * 100 AS security_share_of_securities_pct, v / (SELECT sum(value_usd) FROM breakdown(DATE '2026-09-30')) * 100 "
+           "AS security_share_pct FROM h")
+    fake(monkeypatch, _reply(alone, "security_share_of_securities_pct"), _reply(us3, "security_share_of_securities_pct"))
+    r = ask("q"); assert r["attempts"] == 2 and r["answer"] == "27.00% (with cash: 16.87%)"
+
+
+def test_prompt_rules_from_review_13():
+    p = " ".join(agent.SYSTEM_PROMPT.split())
+    assert "unless the question asks for cash in: then total_usd" in p
+    assert "convert the column this rule picks" in p
+    assert "unless the question leaves cash out: then securities_usd" in p   # "total value excluding cash"
+
+
+MIXED = V3.replace("AS securities_usd", "AS Securities_USD").replace("AS total_usd", "AS Total_Usd")
+
+
+@pytest.mark.parametrize("sql, column, answer", [(V3, "securities_usd", "631,818.64 USD (with cash: 1,011,411.53 USD)"),
+                                                 (V3, "total_usd", "1,011,411.53 USD (securities only: 631,818.64 USD)"),
+                                                 (MIXED, "Total_Usd", "1,011,411.53 USD (securities only: 631,818.64 USD)"),
+                                                 (SHARES, "bond_share_of_securities_pct", "15.53% (with cash: 9.70%)")])
+def test_the_models_column_leads_and_the_other_reading_follows(monkeypatch, sql, column, answer):  # the prompt rules pick it
+    fake(monkeypatch, _reply(sql, column)); r = ask("What was the total market value on 2026-09-30?")
+    assert r["answer"] == answer and r["attempts"] == 1
+
+
+def test_the_last_try_answers_with_one_reading(monkeypatch):  # three send-backs used to end with no answer at all
+    alone = _reply("SELECT sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')", "total_usd")
+    fake(monkeypatch, alone, alone, alone); r = ask("q")
+    assert r["attempts"] == 3 and r["answer"] == "1,011,411.53 USD" and r["error"] is None
+
+
+def test_no_send_back_when_the_time_limit_blocks_the_next_call(monkeypatch):  # review 16: a right answer ended as an error
+    monkeypatch.setattr(agent, "DEADLINE_SECONDS", 0)
+    alone = _reply("SELECT sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')", "total_usd")
+    fake(monkeypatch, alone, alone); r = ask("q")
+    assert r["attempts"] == 1 and r["answer"] == "1,011,411.53 USD" and r["error"] is None
+
+
+def test_a_data_object_after_lateral_counts_as_a_data_read():  # review 16: refused on every try
+    check_sql("SELECT v.total_usd FROM (VALUES (DATE '2026-03-31')) q(d), LATERAL account_value(q.d) v")
+
+
+def test_a_class_the_account_does_not_hold_is_a_zero_share(monkeypatch):  # review 17: ACC-4 has no bonds, was "No matching records"
+    bond = "sum(CASE WHEN asset_class = 'bond' THEN value_usd ELSE 0 END)"  # the prompt's form (review 18)
+    fake(monkeypatch, _reply(f"SELECT {bond} / sum(CASE WHEN asset_class IN ('equity', 'bond') THEN value_usd END) * 100 "
+                             f"AS bond_share_of_securities_pct, {bond} / sum(value_usd) * 100 AS bond_share_pct "
+                             "FROM breakdown(DATE '2026-09-30') WHERE account_id = 'ACC-4'", "bond_share_of_securities_pct"))
+    assert ask("What share of ACC-4 was in bonds on 2026-09-30?")["answer"] == "0.00% (with cash: 0.00%)"
+
+
+def test_breakdown_lists_only_the_classes_held():  # review 18: zero rows for every class made ACC-4 "hold" bonds
+    rows = agent.run_sql("SELECT DISTINCT asset_class FROM breakdown(DATE '2026-02-27') WHERE account_id = 'ACC-4'")[1]
+    assert rows == [["cash"]]
+
+
+def test_prompt_rules_from_review_18():  # a class or security not held is a 0 share; no rows at all stays NULL
+    assert "THEN value_usd ELSE 0 END" in agent.SYSTEM_PROMPT
+
+
+def test_prompt_rules_from_the_lead_fix():  # final eval: gemini and groq read "total" as cash in (Q1, Q5)
+    p = agent.SYSTEM_PROMPT
+    assert 'A question asks for cash in only when it names cash' in p and '"total market value" answers with securities_usd' in p
+    assert "unless the question names cash" in p and '"The total portfolio" or "the whole portfolio" does not name cash' in p
+    market = next(e for e in EXAMPLES if e["question"].startswith("What was the market value"))
+    share = next(e for e in EXAMPLES if e["question"].startswith("What percentage of the whole portfolio"))
+    assert market["answer_column"] == "securities_usd" and share["answer_column"] == "bond_share_of_securities_pct"

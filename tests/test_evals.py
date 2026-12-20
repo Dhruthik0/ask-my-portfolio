@@ -261,3 +261,16 @@ def test_provider_errors_are_stored_without_account_ids(monkeypatch):  # 28 Groq
     monkeypatch.setattr(agent_mod, "ask", limited)
     for rec in (run_one({"id": "r1", "question": "x", "type": "number"}, 1.0, "gemini"), P.ask_one("x", "number", 1.0, "gemini", "n")):
         assert rec["error"].startswith("provider: RateLimitError") and "org_01abcDEF" not in rec["error"]
+
+
+def test_expected_json_matches_the_answer_key_script():  # review 16: r5's formula could change with every test passing
+    from evals import expected
+    assert json.loads(json.dumps(expected.compute()[0], default=float)) == json.loads(expected.OUT.read_text())
+
+
+def test_paraphrase_wordings_that_name_market_value_or_cash_get_their_own_answer():  # p42 w2 says "including cash"
+    from evals.paraphrase import expected, want_for
+    want = expected()
+    assert round(want_for(want, "p42", 0), 2) == 15.53 and round(want_for(want, "p42", 1), 2) == 9.70  # w1 securities, w2 cash
+    assert round(want_for(want, "p42", 2), 2) == 15.53 and round(want_for(want, "p01", 2) / want_for(want, "p01", 0), 2) < 1
+    assert want_for(want, "p02", 1) == want["p02"]

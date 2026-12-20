@@ -101,7 +101,7 @@ Built once at startup into a DuckDB file, then opened read-only for the agent.
 | `holdings(d)` | Per account and security on date `d`: units, cost, price, value and unrealized gain. |
 | `cash(d)` | Cash per account in its own currency up to date `d`. |
 | `account_value(d)` | Per account: securities, cash and total, in USD. |
-| `breakdown(d)` | Per account and asset class (equity, bond, cash): value in USD. |
+| `breakdown(d)` | Per account and asset class (equity, bond, cash): value in USD. Only classes held have a row; the prompt sums a class or security with `CASE ... ELSE 0`, so one not held is a 0.00% share, while no rows at all (outside the data) still refuses. |
 | `modified_dietz(start, end)` | Return per account, per owner, and for all accounts together. |
 | `realized_gains` | One row per sale: proceeds, average cost, gain, in local currency and USD. |
 | `positions_daily` | Per account, security and business day: units held and value in USD. |
@@ -120,7 +120,7 @@ Rules the views follow:
 
 ### 5.3 Agent
 
-- One LLM call per question, plus a retry if the SQL fails. Temperature 0.
+- One LLM call per question, plus a retry if the SQL fails, or if a value or share answer left out its other reading (the last of 3 calls, or one past the 90 s time limit, answers with one reading). A send-back drops the first answer: if the next call hits a provider error, the question gets no answer. Temperature 0.
 - The prompt holds the view schemas, the rules in section 6, and the data coverage dates. It never
   holds transaction, price or FX rows; it does list the 4 accounts and 10 securities so names resolve.
   Its worked examples never reuse an eval question, so the eval is not leaked.
@@ -230,8 +230,8 @@ Each of these is a call made in this design and is reported in the README.
 
 | Topic | Decision |
 |---|---|
-| Account value | Securities plus cash. Answers show securities, cash and total separately. |
-| Asset-class share (equity, bond, cash) | The class ÷ (securities + cash), from `breakdown(d)`, which already holds cash. For equity or bond the prompt also asks for the share of securities only. |
+| Account value | "Market value" is securities only, as the brief's primer defines it (units × price × FX). Any other value or worth is securities plus cash. The answer shows the other reading beside it, added by code (`OTHER_READING`). The prompt picks which reading comes first; code only adds the other one and sends back a query that left it out. Code once chose the first reading from the question's wording; three review rounds kept finding wordings it got wrong, so the model's column, which matches its own ranking and explanation, leads. |
+| Share of the portfolio | Owner's decision (2026-12-18): a share is built from market values, so it follows the brief's market value definition. Equity, bond or a single security: ÷ securities, with the share of securities + cash beside it; the prompt asks for the securities-only share first unless the question asks for cash in. Cash: ÷ (securities + cash), from `breakdown(d)`. |
 | Modified Dietz | Start value is the close of the day before the period. `D` and `d_i` are calendar days counted from that day. Q3 2026: start 2026-06-30, end 2026-09-30, D = 92. Flows count at end of day. |
 | Periods starting 2026-01-01 | Same rule, with a start value of 0: every account opens with its first deposit (2026-01-07 to 2026-01-12), so it was empty before. Year to date runs from 2025-12-31 to 2026-11-30, D = 334. Periods starting before 2026-01-01 are refused. |
 | Cost of units sold | Average cost, as the brief states. Not FIFO. |

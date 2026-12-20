@@ -160,11 +160,11 @@ def compute():
     yields = dividend_yield("2026-01-01", "2026-11-30")
     eq = sum(x["equity"] for x in v0630.values())
     return {
-        "r1": total(D("2026-09-30")),
+        "r1": sum(x["equity"] + x["bond"] for x in v0930.values()),  # market value: units x price x FX, no cash
         "r2": max(q3, key=q3.get),
         "r3": fees.groupby("account_id").usd.sum().to_dict(),
         "r4": s.gain_usd.sum(),
-        "r5": eq / sum(sum(x.values()) for x in v0630.values()) * 100,
+        "r5": eq / sum(x["equity"] + x["bond"] for x in v0630.values()) * 100,  # equity share of securities only
         "r6": None,
         "v1": sum(v0630["ACC-3"].values()),
         "v2": total(D("2026-09-27")),
@@ -195,12 +195,12 @@ def report(expected, extra):
     print(f"Realized gain 2026: {s.gain_usd.sum():,.2f} USD on a USD cost basis (the answer: cost at buy-date FX); "
           f"{s.gain_at_sale_fx_usd.sum():,.2f} USD as the local gain x sale-date FX")
     v = extra["v0930"]
-    sec = sum(x["equity"] + x["bond"] for x in v.values())
-    print(f"2026-09-30 value: {expected['r1']:,.2f} USD with cash; {sec:,.2f} USD securities only")
+    print(f"2026-09-30 value: {sum(x['equity'] + x['bond'] for x in v.values()):,.2f} USD securities only; "
+          f"{total(D('2026-09-30')):,.2f} USD with cash")
     v6 = extra["v0630"]
     eq = sum(x["equity"] for x in v6.values())
-    print(f"2026-06-30 equity share: {expected['r5']:.4f}% of all assets; "
-          f"{eq / sum(x['equity'] + x['bond'] for x in v6.values()) * 100:.4f}% of securities only")
+    print(f"2026-06-30 equity share: {eq / sum(x['equity'] + x['bond'] for x in v6.values()) * 100:.4f}% of securities only; "
+          f"{eq / sum(sum(x.values()) for x in v6.values()) * 100:.4f}% with cash")
     print(f"CHF fee left out of USD totals: {chf[['txn_id', 'date', 'account_id', 'amount', 'currency']].to_dict('records')}")
     print("\nHand check, realized gain on all 2026 sales (average cost, USD cost basis):")
     for r in s.itertuples():

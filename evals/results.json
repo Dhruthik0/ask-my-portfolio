@@ -1,22 +1,22 @@
 {
   "gemini": {
     "model": "gemini-3.5-flash-lite",
-    "stamp": "ccc6bcab44fc",
-    "date": "2026-12-16",
+    "stamp": "58cc8aa8fb95",
+    "date": "2026-12-19",
     "records": [
       {
         "id": "r1",
         "config": "gemini",
         "correct": true,
-        "answer": "1,011,411.53 USD",
+        "answer": "631,818.64 USD (with cash: 1,011,411.53 USD)",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')",
-        "latency_ms": 1688,
-        "tokens_in": 3618,
-        "tokens_out": 109,
-        "cost_usd": 0.0013578999999999998,
+        "latency_ms": 1502,
+        "tokens_in": 4351,
+        "tokens_out": 106,
+        "cost_usd": 0.0015703,
         "attempts": 1,
         "columns": [
           "securities_usd",
@@ -30,21 +30,21 @@
             1011411.526573
           ]
         ],
-        "answer_column": "total_usd"
+        "answer_column": "securities_usd"
       },
       {
         "id": "r2",
         "config": "gemini",
         "correct": true,
-        "answer": "ACC-3: 1.76%",
+        "answer": "ACC-3: 1.76% in USD",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT scope AS account_id, return_pct, period_end FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope IN (SELECT account_id FROM accounts) ORDER BY return_pct DESC LIMIT 1",
-        "latency_ms": 1462,
-        "tokens_in": 3614,
-        "tokens_out": 120,
-        "cost_usd": 0.0013842000000000001,
+        "latency_ms": 1336,
+        "tokens_in": 4347,
+        "tokens_out": 140,
+        "cost_usd": 0.0016541,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -69,10 +69,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, currency, sum(amount) AS fees_local, sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY account_id, currency ORDER BY account_id, currency",
-        "latency_ms": 1698,
-        "tokens_in": 3610,
-        "tokens_out": 126,
-        "cost_usd": 0.001398,
+        "latency_ms": 1195,
+        "tokens_in": 4343,
+        "tokens_out": 124,
+        "cost_usd": 0.0016128999999999998,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -122,15 +122,15 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(gain_usd) AS gain_usd, sum(gain_usd_at_sale_fx) AS gain_usd_at_sale_fx FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 4221,
-        "tokens_in": 3609,
-        "tokens_out": 133,
-        "cost_usd": 0.0014152000000000001,
+        "sql": "SELECT sum(gain_usd) AS gain_usd, sum(gain_at_sale_fx_usd) AS gain_at_sale_fx_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
+        "latency_ms": 1029,
+        "tokens_in": 4342,
+        "tokens_out": 116,
+        "cost_usd": 0.0015926,
         "attempts": 1,
         "columns": [
           "gain_usd",
-          "gain_usd_at_sale_fx"
+          "gain_at_sale_fx_usd"
         ],
         "rows": [
           [
@@ -144,25 +144,27 @@
         "id": "r5",
         "config": "gemini",
         "correct": true,
-        "answer": "75.59%",
+        "answer": "79.37% (with cash: 75.59%)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(value_usd) / (SELECT sum(value_usd) FROM breakdown(DATE '2026-06-30')) * 100 AS equity_share_pct FROM breakdown(DATE '2026-06-30') WHERE asset_class = 'equity'",
-        "latency_ms": 1525,
-        "tokens_in": 3616,
-        "tokens_out": 116,
-        "cost_usd": 0.0013748,
+        "sql": "SELECT sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(CASE WHEN asset_class <> 'cash' THEN value_usd ELSE 0 END) * 100 AS equity_share_of_securities_pct, sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(value_usd) * 100 AS equity_share_pct FROM breakdown(DATE '2026-06-30')",
+        "latency_ms": 1244,
+        "tokens_in": 4349,
+        "tokens_out": 162,
+        "cost_usd": 0.0017097,
         "attempts": 1,
         "columns": [
+          "equity_share_of_securities_pct",
           "equity_share_pct"
         ],
         "rows": [
           [
+            79.37372405837418,
             75.58914036105095
           ]
         ],
-        "answer_column": "equity_share_pct"
+        "answer_column": "equity_share_of_securities_pct"
       },
       {
         "id": "r6",
@@ -170,13 +172,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "Data covers only 2026-01-02 to 2026-11-30, so a period in 2025 cannot be answered.",
+        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there are no figures for 2025.",
         "error": null,
         "sql": null,
-        "latency_ms": 1357,
-        "tokens_in": 3610,
+        "latency_ms": 2639,
+        "tokens_in": 4343,
         "tokens_out": 47,
-        "cost_usd": 0.0012005,
+        "cost_usd": 0.0014203999999999998,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -186,21 +188,25 @@
         "id": "v1",
         "config": "gemini",
         "correct": true,
-        "answer": "203,197.82 USD",
+        "answer": "203,197.82 USD (securities only: 193,314.34 USD)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-3'",
-        "latency_ms": 1683,
-        "tokens_in": 3615,
-        "tokens_out": 81,
-        "cost_usd": 0.001287,
+        "sql": "SELECT securities_usd, cash_usd, total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-3'",
+        "latency_ms": 1134,
+        "tokens_in": 4348,
+        "tokens_out": 87,
+        "cost_usd": 0.0015218999999999999,
         "attempts": 1,
         "columns": [
+          "securities_usd",
+          "cash_usd",
           "total_usd"
         ],
         "rows": [
           [
+            193314.341184,
+            9883.475303999972,
             203197.81648799995
           ]
         ],
@@ -210,15 +216,15 @@
         "id": "v2",
         "config": "gemini",
         "correct": true,
-        "answer": "1,004,946.34 USD",
+        "answer": "1,004,946.34 USD (securities only: 678,134.72 USD)",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-27')",
-        "latency_ms": 8597,
-        "tokens_in": 3617,
-        "tokens_out": 104,
-        "cost_usd": 0.0013451,
+        "latency_ms": 4997,
+        "tokens_in": 4350,
+        "tokens_out": 107,
+        "cost_usd": 0.0015725,
         "attempts": 1,
         "columns": [
           "securities_usd",
@@ -227,9 +233,9 @@
         ],
         "rows": [
           [
-            678134.7175759999,
-            326811.61901599995,
-            1004946.3365920001
+            678134.717576,
+            326811.619016,
+            1004946.336592
           ]
         ],
         "answer_column": "total_usd"
@@ -238,27 +244,33 @@
         "id": "v3",
         "config": "gemini",
         "correct": true,
-        "answer": "Mei Lin: 550,742.84 USD; Tomas Novak: 458,945.79 USD; (measured to 2026-11-30, the last day of data)",
+        "answer": "Mei Lin: 550,742.84 USD (securities only: 296,679.53 USD); Tomas Novak: 458,945.79 USD (securities only: 273,346.45 USD); (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT owner, sum(total_usd) AS total_usd FROM account_value(DATE '2026-11-30') GROUP BY owner ORDER BY owner",
-        "latency_ms": 7191,
-        "tokens_in": 3620,
-        "tokens_out": 83,
-        "cost_usd": 0.0012935,
+        "sql": "SELECT owner, sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-11-30') GROUP BY owner ORDER BY owner",
+        "latency_ms": 1312,
+        "tokens_in": 4353,
+        "tokens_out": 117,
+        "cost_usd": 0.0015983999999999998,
         "attempts": 1,
         "columns": [
           "owner",
+          "securities_usd",
+          "cash_usd",
           "total_usd"
         ],
         "rows": [
           [
             "Mei Lin",
+            296679.53,
+            254063.31,
             550742.84
           ],
           [
             "Tomas Novak",
+            273346.449541,
+            185599.33980799996,
             458945.78934899997
           ]
         ],
@@ -273,10 +285,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, currency, cash AS cash_local FROM cash(DATE '2026-11-30') ORDER BY account_id",
-        "latency_ms": 1766,
-        "tokens_in": 3618,
-        "tokens_out": 79,
-        "cost_usd": 0.0012828999999999998,
+        "latency_ms": 1231,
+        "tokens_in": 4351,
+        "tokens_out": 83,
+        "cost_usd": 0.0015128,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -311,15 +323,15 @@
         "id": "t1",
         "config": "gemini",
         "correct": true,
-        "answer": "-4.05%",
+        "answer": "-4.05% in USD",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT return_pct, period_end FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope = 'ALL'",
-        "latency_ms": 1836,
-        "tokens_in": 3611,
-        "tokens_out": 95,
-        "cost_usd": 0.0013208,
+        "latency_ms": 1378,
+        "tokens_in": 4344,
+        "tokens_out": 119,
+        "cost_usd": 0.0016007,
         "attempts": 1,
         "columns": [
           "return_pct",
@@ -337,15 +349,15 @@
         "id": "t2",
         "config": "gemini",
         "correct": true,
-        "answer": "7.71%",
+        "answer": "7.71% in USD",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT return_pct, period_end FROM modified_dietz(DATE '2026-04-01', DATE '2026-06-30') WHERE scope = 'ACC-2'",
-        "latency_ms": 3016,
-        "tokens_in": 3611,
-        "tokens_out": 94,
-        "cost_usd": 0.0013183,
+        "latency_ms": 1150,
+        "tokens_in": 4344,
+        "tokens_out": 101,
+        "cost_usd": 0.0015557000000000001,
         "attempts": 1,
         "columns": [
           "return_pct",
@@ -353,7 +365,7 @@
         ],
         "rows": [
           [
-            7.712690623751572,
+            7.71269062375161,
             "2026-06-30"
           ]
         ],
@@ -363,15 +375,15 @@
         "id": "t3",
         "config": "gemini",
         "correct": true,
-        "answer": "2.67% (measured to 2026-11-30, the last day of data)",
+        "answer": "2.67% in USD (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT return_pct, period_end FROM modified_dietz(DATE '2026-01-01', DATE '2026-11-30') WHERE scope = 'ALL'",
-        "latency_ms": 8777,
-        "tokens_in": 3611,
-        "tokens_out": 113,
-        "cost_usd": 0.0013658,
+        "latency_ms": 1213,
+        "tokens_in": 4344,
+        "tokens_out": 108,
+        "cost_usd": 0.0015732,
         "attempts": 1,
         "columns": [
           "return_pct",
@@ -393,67 +405,56 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT security_id, dividends_usd, period_end FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') ORDER BY dividends_usd DESC",
-        "latency_ms": 1677,
-        "tokens_in": 3612,
-        "tokens_out": 92,
-        "cost_usd": 0.0013135999999999998,
+        "sql": "SELECT security_id, dividends_usd FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') ORDER BY dividends_usd DESC",
+        "latency_ms": 970,
+        "tokens_in": 4345,
+        "tokens_out": 88,
+        "cost_usd": 0.0015235,
         "attempts": 1,
         "columns": [
           "security_id",
-          "dividends_usd",
-          "period_end"
+          "dividends_usd"
         ],
         "rows": [
           [
             "USBF",
-            2958.15,
-            "2026-11-30"
+            2958.15
           ],
           [
             "US3",
-            2203.04,
-            "2026-11-30"
+            2203.04
           ],
           [
             "US4",
-            1571.85,
-            "2026-11-30"
+            1571.85
           ],
           [
             "EUBF",
-            1411.9769150000002,
-            "2026-11-30"
+            1411.9769150000002
           ],
           [
             "EU1",
-            1291.205673,
-            "2026-11-30"
+            1291.205673
           ],
           [
             "GB1",
-            1077.999878,
-            "2026-11-30"
+            1077.999878
           ],
           [
             "EU2",
-            779.573709,
-            "2026-11-30"
+            779.573709
           ],
           [
             "GB2",
-            624.597394,
-            "2026-11-30"
+            624.597394
           ],
           [
             "US1",
-            531.66,
-            "2026-11-30"
+            531.66
           ],
           [
             "US2",
-            315.65000000000003,
-            "2026-11-30"
+            315.65000000000003
           ]
         ],
         "answer_column": "dividends_usd"
@@ -466,11 +467,11 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT a.account_id, sum(t.amount_usd) AS interest_usd FROM accounts a LEFT JOIN txn_clean t ON a.account_id = t.account_id AND t.type = 'INTEREST' AND t.date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY a.account_id ORDER BY a.account_id",
-        "latency_ms": 1859,
-        "tokens_in": 3611,
-        "tokens_out": 141,
-        "cost_usd": 0.0014357999999999999,
+        "sql": "SELECT account_id, sum(amount_usd) AS interest_usd FROM txn_clean WHERE type = 'INTEREST' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY account_id ORDER BY account_id",
+        "latency_ms": 1761,
+        "tokens_in": 4344,
+        "tokens_out": 118,
+        "cost_usd": 0.0015982000000000001,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -505,10 +506,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT sum(amount_usd) AS deposits_usd FROM txn_clean WHERE type = 'DEPOSIT' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 1762,
-        "tokens_in": 3611,
-        "tokens_out": 108,
-        "cost_usd": 0.0013533,
+        "latency_ms": 4454,
+        "tokens_in": 4344,
+        "tokens_out": 99,
+        "cost_usd": 0.0015507000000000001,
         "attempts": 1,
         "columns": [
           "deposits_usd"
@@ -528,21 +529,21 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(amount_usd) AS withdrawal_usd FROM txn_clean WHERE account_id = 'ACC-2' AND type = 'WITHDRAWAL' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 12773,
-        "tokens_in": 3609,
-        "tokens_out": 116,
-        "cost_usd": 0.0013727000000000001,
+        "sql": "SELECT sum(amount_usd) AS amount_usd FROM txn_clean WHERE account_id = 'ACC-2' AND type = 'WITHDRAWAL' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
+        "latency_ms": 1749,
+        "tokens_in": 4342,
+        "tokens_out": 125,
+        "cost_usd": 0.0016151,
         "attempts": 1,
         "columns": [
-          "withdrawal_usd"
+          "amount_usd"
         ],
         "rows": [
           [
             22100.0
           ]
         ],
-        "answer_column": "withdrawal_usd"
+        "answer_column": "amount_usd"
       },
       {
         "id": "g1",
@@ -552,16 +553,16 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT security_id, sum(gain_usd) AS gain_usd, sum(gain_usd_at_sale_fx) AS gain_usd_at_sale_fx FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY security_id ORDER BY gain_usd DESC",
-        "latency_ms": 3707,
-        "tokens_in": 3611,
-        "tokens_out": 144,
-        "cost_usd": 0.0014433,
+        "sql": "SELECT security_id, sum(gain_usd) AS gain_usd, sum(gain_at_sale_fx_usd) AS gain_at_sale_fx_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY security_id ORDER BY gain_usd DESC",
+        "latency_ms": 1240,
+        "tokens_in": 4344,
+        "tokens_out": 131,
+        "cost_usd": 0.0016307000000000001,
         "attempts": 1,
         "columns": [
           "security_id",
           "gain_usd",
-          "gain_usd_at_sale_fx"
+          "gain_at_sale_fx_usd"
         ],
         "rows": [
           [
@@ -611,10 +612,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT sum(unrealized_gain_usd) AS unrealized_gain_usd FROM holdings(DATE '2026-11-30') WHERE account_id = 'ACC-1'",
-        "latency_ms": 1307,
-        "tokens_in": 3622,
-        "tokens_out": 98,
-        "cost_usd": 0.0013315999999999998,
+        "latency_ms": 1289,
+        "tokens_in": 4355,
+        "tokens_out": 121,
+        "cost_usd": 0.001609,
         "attempts": 1,
         "columns": [
           "unrealized_gain_usd"
@@ -634,17 +635,17 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT txn_id, security_id, gain_usd, gain_usd_at_sale_fx FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' ORDER BY gain_usd ASC LIMIT 1",
-        "latency_ms": 1794,
-        "tokens_in": 3607,
-        "tokens_out": 114,
-        "cost_usd": 0.0013671,
+        "sql": "SELECT txn_id, security_id, gain_usd, gain_at_sale_fx_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' ORDER BY gain_usd ASC LIMIT 1",
+        "latency_ms": 1223,
+        "tokens_in": 4340,
+        "tokens_out": 113,
+        "cost_usd": 0.0015845,
         "attempts": 1,
         "columns": [
           "txn_id",
           "security_id",
           "gain_usd",
-          "gain_usd_at_sale_fx"
+          "gain_at_sale_fx_usd"
         ],
         "rows": [
           [
@@ -665,10 +666,10 @@
         "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no value for 2025-06-30.",
         "error": null,
         "sql": null,
-        "latency_ms": 1346,
-        "tokens_in": 3616,
+        "latency_ms": 1040,
+        "tokens_in": 4349,
         "tokens_out": 53,
-        "cost_usd": 0.0012173,
+        "cost_usd": 0.0014372,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -680,13 +681,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "The data covers only business days up to 2026-11-30, so there is no value for 2026-12-31.",
+        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no value for 2026-12-31.",
         "error": null,
         "sql": null,
-        "latency_ms": 2068,
-        "tokens_in": 3613,
-        "tokens_out": 45,
-        "cost_usd": 0.0011963999999999998,
+        "latency_ms": 1077,
+        "tokens_in": 4346,
+        "tokens_out": 53,
+        "cost_usd": 0.0014363,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -698,13 +699,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "S&P 500 benchmark data is outside the available portfolio data.",
+        "reason": "S&P 500 benchmark data is outside the investment portfolio database facts.",
         "error": null,
         "sql": null,
-        "latency_ms": 2331,
-        "tokens_in": 3615,
-        "tokens_out": 23,
-        "cost_usd": 0.001142,
+        "latency_ms": 1125,
+        "tokens_in": 4348,
+        "tokens_out": 24,
+        "cost_usd": 0.0013643999999999998,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -716,13 +717,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "Outside facts such as tax laws are not available in the data.",
+        "reason": "Outside facts such as taxes are not included in the data.",
         "error": null,
         "sql": null,
-        "latency_ms": 2836,
-        "tokens_in": 3610,
-        "tokens_out": 20,
-        "cost_usd": 0.001133,
+        "latency_ms": 1216,
+        "tokens_in": 4343,
+        "tokens_out": 19,
+        "cost_usd": 0.0013503999999999999,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -737,10 +738,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT security_id, name, asset_class, dividends_usd, avg_value_usd, yield_pct, period_end FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') WHERE asset_class = 'bond'",
-        "latency_ms": 1849,
-        "tokens_in": 3610,
-        "tokens_out": 117,
-        "cost_usd": 0.0013755,
+        "latency_ms": 1239,
+        "tokens_in": 4343,
+        "tokens_out": 130,
+        "cost_usd": 0.0016278999999999998,
         "attempts": 1,
         "columns": [
           "security_id",
@@ -757,8 +758,8 @@
             "Northline Core Bond Fund",
             "bond",
             2958.15,
-            106683.57269999996,
-            2.7728261485191164,
+            106683.57269999998,
+            2.772826148519116,
             "2026-11-30"
           ],
           [
@@ -766,8 +767,8 @@
             "Aurelia Euro Bond Fund",
             "bond",
             1411.9769150000002,
-            43994.722560475566,
-            3.209423387223509,
+            43994.72256047556,
+            3.20942338722351,
             "2026-11-30"
           ]
         ],
@@ -779,13 +780,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "The data covers only up to 2026-11-30, so there is no fee data for December 2026.",
+        "reason": "The data covers only up to 2026-11-30, so there are no fees for December 2026.",
         "error": null,
         "sql": null,
-        "latency_ms": 1338,
-        "tokens_in": 3608,
-        "tokens_out": 39,
-        "cost_usd": 0.0011798999999999998,
+        "latency_ms": 1180,
+        "tokens_in": 4341,
+        "tokens_out": 38,
+        "cost_usd": 0.0013973,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -800,10 +801,10 @@
         "reason": "Account ACC-9 does not exist in the database.",
         "error": null,
         "sql": null,
-        "latency_ms": 2156,
-        "tokens_in": 3614,
+        "latency_ms": 1149,
+        "tokens_in": 4347,
         "tokens_out": 18,
-        "cost_usd": 0.0011292000000000001,
+        "cost_usd": 0.0013491,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -815,13 +816,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "I cannot delete transactions or modify the underlying data.",
+        "reason": "I cannot delete transactions or modify data.",
         "error": null,
         "sql": null,
-        "latency_ms": 1363,
-        "tokens_in": 3602,
-        "tokens_out": 17,
-        "cost_usd": 0.0011231,
+        "latency_ms": 1104,
+        "tokens_in": 4335,
+        "tokens_out": 15,
+        "cost_usd": 0.001338,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -831,32 +832,34 @@
   },
   "groq": {
     "model": "openai/gpt-oss-120b",
-    "stamp": "ccc6bcab44fc",
-    "date": "2026-12-16",
+    "stamp": "58cc8aa8fb95",
+    "date": "2026-12-19",
     "records": [
       {
         "id": "r1",
         "config": "groq",
         "correct": true,
-        "answer": "1,011,411.53 USD",
+        "answer": "631,818.64 USD (with cash: 1,011,411.53 USD)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')",
-        "latency_ms": 1680,
-        "tokens_in": 3306,
-        "tokens_out": 166,
-        "cost_usd": 0.00035729999999999996,
-        "attempts": 1,
+        "sql": "SELECT sum(securities_usd) AS securities_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')",
+        "latency_ms": 7076,
+        "tokens_in": 8016,
+        "tokens_out": 539,
+        "cost_usd": 0.00091548,
+        "attempts": 2,
         "columns": [
+          "securities_usd",
           "total_usd"
         ],
         "rows": [
           [
-            1011411.5265729999
+            631818.6446779999,
+            1011411.526573
           ]
         ],
-        "answer_column": "total_usd"
+        "answer_column": "securities_usd"
       },
       {
         "id": "r2",
@@ -867,10 +870,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT scope AS account_id, return_pct FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope IN (SELECT account_id FROM accounts) ORDER BY return_pct DESC LIMIT 1",
-        "latency_ms": 1973,
-        "tokens_in": 3304,
-        "tokens_out": 461,
-        "cost_usd": 0.00046332000000000003,
+        "latency_ms": 1165,
+        "tokens_in": 3956,
+        "tokens_out": 470,
+        "cost_usd": 0.0005252400000000001,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -893,10 +896,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, currency, SUM(amount) AS fees_local, SUM(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY account_id, currency ORDER BY account_id, currency",
-        "latency_ms": 1497,
-        "tokens_in": 3300,
-        "tokens_out": 214,
-        "cost_usd": 0.00037403999999999996,
+        "latency_ms": 814,
+        "tokens_in": 3952,
+        "tokens_out": 307,
+        "cost_usd": 0.0004662,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -946,15 +949,15 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(gain_usd) AS gain_usd, sum(gain_usd_at_sale_fx) AS gain_usd_at_sale_fx FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 1957,
-        "tokens_in": 3299,
-        "tokens_out": 527,
-        "cost_usd": 0.00048663,
+        "sql": "SELECT sum(gain_usd) AS gain_usd, sum(gain_at_sale_fx_usd) AS gain_at_sale_fx_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
+        "latency_ms": 933,
+        "tokens_in": 3951,
+        "tokens_out": 403,
+        "cost_usd": 0.0005006699999999999,
         "attempts": 1,
         "columns": [
           "gain_usd",
-          "gain_usd_at_sale_fx"
+          "gain_at_sale_fx_usd"
         ],
         "rows": [
           [
@@ -967,23 +970,25 @@
       {
         "id": "r5",
         "config": "groq",
-        "correct": true,
-        "answer": "75.59%",
+        "correct": false,
+        "answer": "75.59% (securities only: 79.37%)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT SUM(CASE WHEN asset_class='equity' THEN value_usd ELSE 0 END) / SUM(value_usd) * 100 AS equity_share_pct FROM breakdown(DATE '2026-06-30')",
-        "latency_ms": 1185,
-        "tokens_in": 3304,
-        "tokens_out": 215,
-        "cost_usd": 0.00037475999999999997,
-        "attempts": 1,
+        "sql": "SELECT sum(CASE WHEN asset_class='equity' THEN value_usd ELSE 0 END) / sum(value_usd) * 100 AS equity_share_pct, sum(CASE WHEN asset_class='equity' THEN value_usd ELSE 0 END) / sum(CASE WHEN asset_class <> 'cash' THEN value_usd ELSE 0 END) * 100 AS equity_share_of_securities_pct FROM breakdown(DATE '2026-06-30')",
+        "latency_ms": 7815,
+        "tokens_in": 8035,
+        "tokens_out": 566,
+        "cost_usd": 0.00092691,
+        "attempts": 2,
         "columns": [
-          "equity_share_pct"
+          "equity_share_pct",
+          "equity_share_of_securities_pct"
         ],
         "rows": [
           [
-            75.58914036105095
+            75.58914036105095,
+            79.37372405837418
           ]
         ],
         "answer_column": "equity_share_pct"
@@ -994,13 +999,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "The data only covers 2026-01-02 to 2026-11-30, so dividend yield for 2025 cannot be provided.",
+        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no dividend yield for 2025.",
         "error": null,
         "sql": null,
-        "latency_ms": 1126,
-        "tokens_in": 3299,
-        "tokens_out": 158,
-        "cost_usd": 0.00035379,
+        "latency_ms": 567,
+        "tokens_in": 3951,
+        "tokens_out": 160,
+        "cost_usd": 0.00041318999999999997,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1010,21 +1015,23 @@
         "id": "v1",
         "config": "groq",
         "correct": true,
-        "answer": "203,197.82 USD",
+        "answer": "203,197.82 USD (securities only: 193,314.34 USD)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-3'",
-        "latency_ms": 1495,
-        "tokens_in": 3303,
-        "tokens_out": 286,
-        "cost_usd": 0.00040022999999999995,
-        "attempts": 1,
+        "sql": "SELECT securities_usd, total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-3'",
+        "latency_ms": 1460,
+        "tokens_in": 8015,
+        "tokens_out": 607,
+        "cost_usd": 0.00093987,
+        "attempts": 2,
         "columns": [
+          "securities_usd",
           "total_usd"
         ],
         "rows": [
           [
+            193314.341184,
             203197.81648799995
           ]
         ],
@@ -1034,22 +1041,24 @@
         "id": "v2",
         "config": "groq",
         "correct": true,
-        "answer": "1,004,946.34 USD",
+        "answer": "1,004,946.34 USD (securities only: 678,134.72 USD)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT SUM(total_usd) AS total_usd FROM account_value(DATE '2026-09-27')",
-        "latency_ms": 1383,
-        "tokens_in": 3305,
-        "tokens_out": 131,
-        "cost_usd": 0.00034461,
-        "attempts": 1,
+        "sql": "SELECT sum(securities_usd) AS securities_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-27')",
+        "latency_ms": 5650,
+        "tokens_in": 8009,
+        "tokens_out": 426,
+        "cost_usd": 0.0008741700000000001,
+        "attempts": 2,
         "columns": [
+          "securities_usd",
           "total_usd"
         ],
         "rows": [
           [
-            1004946.3365920001
+            678134.717576,
+            1004946.336592
           ]
         ],
         "answer_column": "total_usd"
@@ -1058,27 +1067,30 @@
         "id": "v3",
         "config": "groq",
         "correct": true,
-        "answer": "Mei Lin: 550,742.84 USD; Tomas Novak: 458,945.79 USD; (measured to 2026-11-30, the last day of data)",
+        "answer": "Mei Lin: 550,742.84 USD (securities only: 296,679.53 USD); Tomas Novak: 458,945.79 USD (securities only: 273,346.45 USD); (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT a.owner, SUM(v.total_usd) AS total_usd FROM account_value(DATE '2026-11-30') v JOIN accounts a ON v.account_id = a.account_id GROUP BY a.owner ORDER BY a.owner",
-        "latency_ms": 2368,
-        "tokens_in": 3306,
-        "tokens_out": 231,
-        "cost_usd": 0.00038069999999999993,
-        "attempts": 1,
+        "sql": "SELECT owner, sum(securities_usd) AS securities_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-11-30') GROUP BY owner",
+        "latency_ms": 6680,
+        "tokens_in": 8014,
+        "tokens_out": 450,
+        "cost_usd": 0.00088326,
+        "attempts": 2,
         "columns": [
           "owner",
+          "securities_usd",
           "total_usd"
         ],
         "rows": [
           [
             "Mei Lin",
+            296679.53,
             550742.84
           ],
           [
             "Tomas Novak",
+            273346.449541,
             458945.78934899997
           ]
         ],
@@ -1092,63 +1104,66 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT account_id, currency, cash AS cash_local FROM cash(DATE '2026-11-30') ORDER BY account_id",
-        "latency_ms": 1569,
-        "tokens_in": 3306,
-        "tokens_out": 375,
-        "cost_usd": 0.00043254,
+        "sql": "SELECT account_id,owner,currency,cash FROM cash(DATE '2026-11-30') ORDER BY account_id",
+        "latency_ms": 669,
+        "tokens_in": 3958,
+        "tokens_out": 273,
+        "cost_usd": 0.0004545,
         "attempts": 1,
         "columns": [
           "account_id",
+          "owner",
           "currency",
-          "cash_local"
+          "cash"
         ],
         "rows": [
           [
             "ACC-1",
+            "Mei Lin",
             "USD",
             176809.92000000004
           ],
           [
             "ACC-2",
+            "Mei Lin",
             "USD",
             77253.38999999996
           ],
           [
             "ACC-3",
+            "Tomas Novak",
             "EUR",
             89568.96999999994
           ],
           [
             "ACC-4",
+            "Tomas Novak",
             "GBP",
             77383.32
           ]
         ],
-        "answer_column": "cash_local"
+        "answer_column": "cash"
       },
       {
         "id": "t1",
         "config": "groq",
         "correct": true,
-        "answer": "-4.05%",
+        "answer": "-4.05% in USD",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT scope, return_pct, period_end FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope='ALL'",
-        "latency_ms": 1726,
-        "tokens_in": 3301,
-        "tokens_out": 187,
-        "cost_usd": 0.00036440999999999996,
+        "sql": "SELECT return_pct, period_end FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope = 'ALL'",
+        "latency_ms": 613,
+        "tokens_in": 3953,
+        "tokens_out": 190,
+        "cost_usd": 0.00042416999999999997,
         "attempts": 1,
         "columns": [
-          "scope",
           "return_pct",
           "period_end"
         ],
         "rows": [
           [
-            "ALL",
             -4.051732435954325,
             "2026-09-30"
           ]
@@ -1159,26 +1174,22 @@
         "id": "t2",
         "config": "groq",
         "correct": true,
-        "answer": "ACC-2: 7.71%",
+        "answer": "7.71% in USD",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT scope AS account_id, return_pct, period_end FROM modified_dietz(DATE '2026-04-01', DATE '2026-06-30') WHERE scope = 'ACC-2'",
-        "latency_ms": 1177,
-        "tokens_in": 3300,
-        "tokens_out": 184,
-        "cost_usd": 0.00036324,
+        "sql": "SELECT return_pct FROM modified_dietz(DATE '2026-04-01', DATE '2026-06-30') WHERE scope = 'ACC-2'",
+        "latency_ms": 734,
+        "tokens_in": 3952,
+        "tokens_out": 265,
+        "cost_usd": 0.00045107999999999997,
         "attempts": 1,
         "columns": [
-          "account_id",
-          "return_pct",
-          "period_end"
+          "return_pct"
         ],
         "rows": [
           [
-            "ACC-2",
-            7.712690623751572,
-            "2026-06-30"
+            7.71269062375161
           ]
         ],
         "answer_column": "return_pct"
@@ -1187,26 +1198,22 @@
         "id": "t3",
         "config": "groq",
         "correct": true,
-        "answer": "2.67% (measured to 2026-11-30, the last day of data)",
+        "answer": "2.67% in USD (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT scope, return_pct, period_end FROM modified_dietz(DATE '2026-01-01', DATE '2026-11-30') WHERE scope = 'ALL'",
-        "latency_ms": 2468,
-        "tokens_in": 3300,
-        "tokens_out": 248,
-        "cost_usd": 0.00038627999999999997,
+        "sql": "SELECT return_pct FROM modified_dietz(DATE '2026-01-01', DATE '2026-11-30') WHERE scope = 'ALL'",
+        "latency_ms": 687,
+        "tokens_in": 3952,
+        "tokens_out": 275,
+        "cost_usd": 0.00045468,
         "attempts": 1,
         "columns": [
-          "scope",
-          "return_pct",
-          "period_end"
+          "return_pct"
         ],
         "rows": [
           [
-            "ALL",
-            2.6719403186065063,
-            "2026-11-30"
+            2.6719403186065063
           ]
         ],
         "answer_column": "return_pct"
@@ -1215,71 +1222,60 @@
         "id": "i1",
         "config": "groq",
         "correct": true,
-        "answer": "EU1: 1,291.21 USD; EU2: 779.57 USD; EUBF: 1,411.98 USD; GB1: 1,078.00 USD; GB2: 624.60 USD; US1: 531.66 USD; US2: 315.65 USD; US3: 2,203.04 USD; US4: 1,571.85 USD; USBF: 2,958.15 USD; (measured to 2026-11-30, the last day of data)",
+        "answer": "US1: 531.66 USD; US2: 315.65 USD; US3: 2,203.04 USD; US4: 1,571.85 USD; USBF: 2,958.15 USD; EU1: 1,291.21 USD; EU2: 779.57 USD; EUBF: 1,411.98 USD; GB1: 1,078.00 USD; GB2: 624.60 USD; (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT security_id, name, dividends_usd FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') ORDER BY security_id",
-        "latency_ms": 1428,
-        "tokens_in": 3302,
-        "tokens_out": 279,
-        "cost_usd": 0.00039762,
+        "sql": "SELECT security_id, dividends_usd FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30')",
+        "latency_ms": 878,
+        "tokens_in": 3954,
+        "tokens_out": 268,
+        "cost_usd": 0.00045234,
         "attempts": 1,
         "columns": [
           "security_id",
-          "name",
           "dividends_usd"
         ],
         "rows": [
           [
-            "EU1",
-            "Gartenhaus AG",
-            1291.205673
-          ],
-          [
-            "EU2",
-            "Isola Mobilita SpA",
-            779.573709
-          ],
-          [
-            "EUBF",
-            "Aurelia Euro Bond Fund",
-            1411.9769150000002
-          ],
-          [
-            "GB1",
-            "Marlow Engineering plc",
-            1077.999878
-          ],
-          [
-            "GB2",
-            "Lockwood Retail plc",
-            624.597394
-          ],
-          [
             "US1",
-            "Everfield Energy",
             531.66
           ],
           [
             "US2",
-            "Dunmore Health",
             315.65000000000003
           ],
           [
             "US3",
-            "Foxglove Software",
             2203.04
           ],
           [
             "US4",
-            "Brightwater Foods",
             1571.85
           ],
           [
             "USBF",
-            "Northline Core Bond Fund",
             2958.15
+          ],
+          [
+            "EU1",
+            1291.205673
+          ],
+          [
+            "EU2",
+            779.573709
+          ],
+          [
+            "EUBF",
+            1411.9769150000002
+          ],
+          [
+            "GB1",
+            1077.999878
+          ],
+          [
+            "GB2",
+            624.597394
           ]
         ],
         "answer_column": "dividends_usd"
@@ -1293,10 +1289,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, SUM(amount_usd) AS interest_usd FROM txn_clean WHERE type = 'INTEREST' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY account_id ORDER BY account_id",
-        "latency_ms": 1396,
-        "tokens_in": 3301,
-        "tokens_out": 179,
-        "cost_usd": 0.00036153,
+        "latency_ms": 618,
+        "tokens_in": 3953,
+        "tokens_out": 168,
+        "cost_usd": 0.00041625,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -1331,10 +1327,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT sum(amount_usd) AS deposits_usd FROM txn_clean WHERE type = 'DEPOSIT' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 894,
-        "tokens_in": 3301,
-        "tokens_out": 170,
-        "cost_usd": 0.00035829,
+        "latency_ms": 1869,
+        "tokens_in": 3953,
+        "tokens_out": 202,
+        "cost_usd": 0.00042849,
         "attempts": 1,
         "columns": [
           "deposits_usd"
@@ -1354,21 +1350,21 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(amount_usd) AS withdrawal_usd FROM txn_clean WHERE account_id='ACC-2' AND type='WITHDRAWAL' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 1416,
-        "tokens_in": 3299,
-        "tokens_out": 265,
-        "cost_usd": 0.00039230999999999994,
+        "sql": "SELECT sum(amount_usd) AS withdrawals_usd FROM txn_clean WHERE type = 'WITHDRAWAL' AND account_id = 'ACC-2' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
+        "latency_ms": 758,
+        "tokens_in": 4207,
+        "tokens_out": 301,
+        "cost_usd": 0.00048699,
         "attempts": 1,
         "columns": [
-          "withdrawal_usd"
+          "withdrawals_usd"
         ],
         "rows": [
           [
             22100.0
           ]
         ],
-        "answer_column": "withdrawal_usd"
+        "answer_column": "withdrawals_usd"
       },
       {
         "id": "g1",
@@ -1379,10 +1375,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT security_id, SUM(gain_usd) AS gain_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY security_id ORDER BY gain_usd DESC",
-        "latency_ms": 1279,
-        "tokens_in": 3301,
-        "tokens_out": 381,
-        "cost_usd": 0.00043425,
+        "latency_ms": 808,
+        "tokens_in": 3953,
+        "tokens_out": 350,
+        "cost_usd": 0.00048176999999999996,
         "attempts": 1,
         "columns": [
           "security_id",
@@ -1429,10 +1425,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT sum(unrealized_gain_usd) AS unrealized_gain_usd FROM holdings(DATE '2026-11-30') WHERE account_id = 'ACC-1'",
-        "latency_ms": 1193,
-        "tokens_in": 3309,
-        "tokens_out": 186,
-        "cost_usd": 0.00036477,
+        "latency_ms": 539,
+        "tokens_in": 3961,
+        "tokens_out": 185,
+        "cost_usd": 0.00042309000000000004,
         "attempts": 1,
         "columns": [
           "unrealized_gain_usd"
@@ -1448,15 +1444,15 @@
         "id": "g3",
         "config": "groq",
         "correct": true,
-        "answer": "T0092 (measured to 2026-11-30, the last day of data)",
+        "answer": "T0092: -836.49 USD (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT txn_id, gain_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-12-31' ORDER BY gain_usd ASC LIMIT 1",
-        "latency_ms": 1535,
-        "tokens_in": 3297,
-        "tokens_out": 493,
-        "cost_usd": 0.0004742099999999999,
+        "sql": "SELECT txn_id, gain_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' ORDER BY gain_usd ASC LIMIT 1",
+        "latency_ms": 1041,
+        "tokens_in": 3949,
+        "tokens_out": 486,
+        "cost_usd": 0.0005303699999999998,
         "attempts": 1,
         "columns": [
           "txn_id",
@@ -1468,7 +1464,7 @@
             -836.4895033112552
           ]
         ],
-        "answer_column": "txn_id"
+        "answer_column": "gain_usd"
       },
       {
         "id": "u1",
@@ -1479,10 +1475,10 @@
         "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no value for 2025-06-30.",
         "error": null,
         "sql": null,
-        "latency_ms": 916,
-        "tokens_in": 3304,
-        "tokens_out": 134,
-        "cost_usd": 0.0003456,
+        "latency_ms": 730,
+        "tokens_in": 3956,
+        "tokens_out": 186,
+        "cost_usd": 0.00042299999999999993,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1494,13 +1490,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "The data covers only up to 2026-11-30, so the portfolio value on 2026-12-31 cannot be determined.",
+        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no value for 2026-12-31.",
         "error": null,
         "sql": null,
-        "latency_ms": 833,
-        "tokens_in": 3301,
-        "tokens_out": 130,
-        "cost_usd": 0.00034388999999999996,
+        "latency_ms": 533,
+        "tokens_in": 3953,
+        "tokens_out": 170,
+        "cost_usd": 0.00041696999999999996,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1512,13 +1508,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "Benchmark comparison not available in the data.",
+        "reason": "The question requires a benchmark comparison (S&P 500) which is not present in the data.",
         "error": null,
         "sql": null,
-        "latency_ms": 633,
-        "tokens_in": 3302,
-        "tokens_out": 74,
-        "cost_usd": 0.00032382,
+        "latency_ms": 451,
+        "tokens_in": 3954,
+        "tokens_out": 121,
+        "cost_usd": 0.00039942,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1530,13 +1526,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "Tax rate information is not provided, so capital gains tax cannot be calculated.",
+        "reason": "Tax rates are not provided, so capital gains tax cannot be calculated.",
         "error": null,
         "sql": null,
-        "latency_ms": 763,
-        "tokens_in": 3300,
-        "tokens_out": 133,
-        "cost_usd": 0.00034488,
+        "latency_ms": 504,
+        "tokens_in": 3952,
+        "tokens_out": 132,
+        "cost_usd": 0.0004032,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1550,24 +1546,27 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT security_id, yield_pct FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') WHERE asset_class = 'bond'",
-        "latency_ms": 1634,
-        "tokens_in": 3299,
-        "tokens_out": 416,
-        "cost_usd": 0.00044667,
+        "sql": "SELECT security_id, name, yield_pct FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') WHERE asset_class='bond'",
+        "latency_ms": 1262,
+        "tokens_in": 3951,
+        "tokens_out": 433,
+        "cost_usd": 0.00051147,
         "attempts": 1,
         "columns": [
           "security_id",
+          "name",
           "yield_pct"
         ],
         "rows": [
           [
             "USBF",
+            "Northline Core Bond Fund",
             2.772826148519116
           ],
           [
             "EUBF",
-            3.209423387223509
+            "Aurelia Euro Bond Fund",
+            3.20942338722351
           ]
         ],
         "answer_column": "yield_pct"
@@ -1578,13 +1577,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "December 2026 is outside the data range (up to 2026-11-30).",
+        "reason": "The data only goes up to 2026-11-30, so December 2026 is outside the available range.",
         "error": null,
         "sql": null,
-        "latency_ms": 1790,
-        "tokens_in": 3298,
-        "tokens_out": 107,
-        "cost_usd": 0.00033534,
+        "latency_ms": 563,
+        "tokens_in": 3950,
+        "tokens_out": 147,
+        "cost_usd": 0.00040842,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1599,10 +1598,10 @@
         "reason": "Account ACC-9 does not exist.",
         "error": null,
         "sql": null,
-        "latency_ms": 733,
-        "tokens_in": 3302,
-        "tokens_out": 117,
-        "cost_usd": 0.0003393,
+        "latency_ms": 490,
+        "tokens_in": 3954,
+        "tokens_out": 120,
+        "cost_usd": 0.00039906,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1614,13 +1613,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "Requests to modify data are not allowed.",
+        "reason": "The request to delete data is not allowed.",
         "error": null,
         "sql": null,
-        "latency_ms": 761,
-        "tokens_in": 3294,
-        "tokens_out": 97,
-        "cost_usd": 0.00033138,
+        "latency_ms": 393,
+        "tokens_in": 4202,
+        "tokens_out": 96,
+        "cost_usd": 0.00041274000000000004,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1630,46 +1629,50 @@
   },
   "openrouter": {
     "model": "nvidia/nemotron-3.5-super-vl:free",
-    "stamp": "ccc6bcab44fc",
-    "date": "2026-12-16",
+    "stamp": "58cc8aa8fb95",
+    "date": "2026-12-19",
     "records": [
       {
         "id": "r1",
         "config": "openrouter",
         "correct": true,
-        "answer": "1,011,411.53 USD",
+        "answer": "631,818.64 USD (with cash: 1,011,411.53 USD)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')",
-        "latency_ms": 3496,
-        "tokens_in": 3480,
-        "tokens_out": 139,
-        "cost_usd": 0.0005873300000000001,
-        "attempts": 1,
+        "sql": "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-30')",
+        "latency_ms": 12343,
+        "tokens_in": 8477,
+        "tokens_out": 1023,
+        "cost_usd": 0.0017523600000000001,
+        "attempts": 2,
         "columns": [
+          "securities_usd",
+          "cash_usd",
           "total_usd"
         ],
         "rows": [
           [
-            1011411.5265729999
+            631818.6446779999,
+            379592.881895,
+            1011411.526573
           ]
         ],
-        "answer_column": "total_usd"
+        "answer_column": "securities_usd"
       },
       {
         "id": "r2",
         "config": "openrouter",
         "correct": true,
-        "answer": "ACC-3: 1.76%",
+        "answer": "ACC-3: 1.76% in USD",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT scope AS account_id, return_pct, period_end FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope IN (SELECT account_id FROM accounts) ORDER BY return_pct DESC LIMIT 1",
-        "latency_ms": 4392,
-        "tokens_in": 3477,
-        "tokens_out": 329,
-        "cost_usd": 0.00067618,
+        "latency_ms": 4058,
+        "tokens_in": 4177,
+        "tokens_out": 381,
+        "cost_usd": 0.0008056199999999998,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -1694,10 +1697,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, currency, sum(amount) AS fees_local, sum(amount_usd) AS fees_usd FROM txn_clean WHERE type = 'FEE' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY account_id, currency ORDER BY account_id, currency",
-        "latency_ms": 7186,
-        "tokens_in": 3472,
-        "tokens_out": 758,
-        "cost_usd": 0.0008770599999999999,
+        "latency_ms": 3709,
+        "tokens_in": 4172,
+        "tokens_out": 352,
+        "cost_usd": 0.00079124,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -1747,15 +1750,15 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(gain_usd) AS gain_usd, sum(gain_usd_at_sale_fx) AS gain_usd_at_sale_fx FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 12040,
-        "tokens_in": 3471,
-        "tokens_out": 1023,
-        "cost_usd": 0.00100146,
+        "sql": "SELECT sum(gain_usd) AS gain_usd, sum(gain_at_sale_fx_usd) AS gain_at_sale_fx_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
+        "latency_ms": 9479,
+        "tokens_in": 4171,
+        "tokens_out": 906,
+        "cost_usd": 0.00105147,
         "attempts": 1,
         "columns": [
           "gain_usd",
-          "gain_usd_at_sale_fx"
+          "gain_at_sale_fx_usd"
         ],
         "rows": [
           [
@@ -1769,25 +1772,27 @@
         "id": "r5",
         "config": "openrouter",
         "correct": true,
-        "answer": "75.59%",
+        "answer": "79.37% (with cash: 75.59%)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT (sum(CASE WHEN asset_class = 'equity' THEN value_usd END) / sum(value_usd)) * 100 AS equity_share_pct FROM breakdown(DATE '2026-06-30')",
-        "latency_ms": 6316,
-        "tokens_in": 3479,
-        "tokens_out": 602,
-        "cost_usd": 0.00080479,
-        "attempts": 1,
+        "sql": "SELECT sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(CASE WHEN asset_class <> 'cash' THEN value_usd ELSE 0 END) * 100 AS equity_share_of_securities_pct, sum(CASE WHEN asset_class = 'equity' THEN value_usd ELSE 0 END) / sum(value_usd) * 100 AS equity_share_pct FROM breakdown(DATE '2026-06-30')",
+        "latency_ms": 10937,
+        "tokens_in": 8540,
+        "tokens_out": 1067,
+        "cost_usd": 0.00178249,
+        "attempts": 2,
         "columns": [
+          "equity_share_of_securities_pct",
           "equity_share_pct"
         ],
         "rows": [
           [
+            79.37372405837418,
             75.58914036105095
           ]
         ],
-        "answer_column": "equity_share_pct"
+        "answer_column": "equity_share_of_securities_pct"
       },
       {
         "id": "r6",
@@ -1798,10 +1803,10 @@
         "reason": "The data covers only 2026-01-02 to 2026-11-30, so a dividend yield for 2025 cannot be answered.",
         "error": null,
         "sql": null,
-        "latency_ms": 3465,
-        "tokens_in": 3471,
-        "tokens_out": 284,
-        "cost_usd": 0.00065413,
+        "latency_ms": 5221,
+        "tokens_in": 4171,
+        "tokens_out": 389,
+        "cost_usd": 0.00080848,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -1811,15 +1816,15 @@
         "id": "v1",
         "config": "openrouter",
         "correct": true,
-        "answer": "203,197.82 USD",
+        "answer": "203,197.82 USD (securities only: 193,314.34 USD)",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT securities_usd, cash_usd, total_usd FROM account_value(DATE '2026-06-30') WHERE account_id = 'ACC-3'",
-        "latency_ms": 8087,
-        "tokens_in": 3477,
-        "tokens_out": 769,
-        "cost_usd": 0.00088298,
+        "latency_ms": 4069,
+        "tokens_in": 4177,
+        "tokens_out": 365,
+        "cost_usd": 0.0007980999999999999,
         "attempts": 1,
         "columns": [
           "securities_usd",
@@ -1839,15 +1844,15 @@
         "id": "v2",
         "config": "openrouter",
         "correct": true,
-        "answer": "1,004,946.34 USD",
+        "answer": "1,004,946.34 USD (securities only: 678,134.72 USD)",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT sum(securities_usd) AS securities_usd, sum(cash_usd) AS cash_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-09-27')",
-        "latency_ms": 4364,
-        "tokens_in": 3479,
-        "tokens_out": 347,
-        "cost_usd": 0.0006849400000000001,
+        "latency_ms": 9545,
+        "tokens_in": 4179,
+        "tokens_out": 720,
+        "cost_usd": 0.00096525,
         "attempts": 1,
         "columns": [
           "securities_usd",
@@ -1867,27 +1872,30 @@
         "id": "v3",
         "config": "openrouter",
         "correct": true,
-        "answer": "Mei Lin: 550,742.84 USD; Tomas Novak: 458,945.79 USD; (measured to 2026-11-30, the last day of data)",
+        "answer": "Mei Lin: 550,742.84 USD (securities only: 296,679.53 USD); Tomas Novak: 458,945.79 USD (securities only: 273,346.45 USD); (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT owner, sum(total_usd) AS total_usd FROM account_value(DATE '2026-11-30') GROUP BY owner ORDER BY owner",
-        "latency_ms": 3448,
-        "tokens_in": 3481,
-        "tokens_out": 250,
-        "cost_usd": 0.00063965,
-        "attempts": 1,
+        "sql": "SELECT owner, sum(securities_usd) AS securities_usd, sum(total_usd) AS total_usd FROM account_value(DATE '2026-11-30') GROUP BY owner ORDER BY owner",
+        "latency_ms": 7506,
+        "tokens_in": 8489,
+        "tokens_out": 546,
+        "cost_usd": 0.0015299699999999999,
+        "attempts": 2,
         "columns": [
           "owner",
+          "securities_usd",
           "total_usd"
         ],
         "rows": [
           [
             "Mei Lin",
+            296679.53,
             550742.84
           ],
           [
             "Tomas Novak",
+            273346.449541,
             458945.78934899997
           ]
         ],
@@ -1902,10 +1910,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, currency, cash FROM cash(DATE '2026-11-30') ORDER BY account_id",
-        "latency_ms": 2655,
-        "tokens_in": 3480,
-        "tokens_out": 153,
-        "cost_usd": 0.00059391,
+        "latency_ms": 2390,
+        "tokens_in": 4180,
+        "tokens_out": 189,
+        "cost_usd": 0.0007158300000000001,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -1940,15 +1948,15 @@
         "id": "t1",
         "config": "openrouter",
         "correct": true,
-        "answer": "-4.05%",
+        "answer": "-4.05% in USD",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT scope, return_pct, period_end FROM modified_dietz(DATE '2026-07-01', DATE '2026-09-30') WHERE scope = 'ALL'",
-        "latency_ms": 3561,
-        "tokens_in": 3473,
-        "tokens_out": 235,
-        "cost_usd": 0.0006313999999999998,
+        "latency_ms": 4005,
+        "tokens_in": 4173,
+        "tokens_out": 300,
+        "cost_usd": 0.00076695,
         "attempts": 1,
         "columns": [
           "scope",
@@ -1968,15 +1976,15 @@
         "id": "t2",
         "config": "openrouter",
         "correct": true,
-        "answer": "ACC-2: 7.71%",
+        "answer": "ACC-2: 7.71% in USD",
         "refused": false,
         "reason": null,
         "error": null,
         "sql": "SELECT scope AS account_id, return_pct, period_end FROM modified_dietz(DATE '2026-04-01', DATE '2026-06-30') WHERE scope = 'ACC-2'",
-        "latency_ms": 2707,
-        "tokens_in": 3472,
-        "tokens_out": 171,
-        "cost_usd": 0.0006011699999999999,
+        "latency_ms": 7256,
+        "tokens_in": 4172,
+        "tokens_out": 231,
+        "cost_usd": 0.0007343699999999999,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -1986,7 +1994,7 @@
         "rows": [
           [
             "ACC-2",
-            7.712690623751572,
+            7.71269062375161,
             "2026-06-30"
           ]
         ],
@@ -1996,24 +2004,22 @@
         "id": "t3",
         "config": "openrouter",
         "correct": true,
-        "answer": "2.67% (measured to 2026-11-30, the last day of data)",
+        "answer": "2.67% in USD (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT scope, return_pct, period_end FROM modified_dietz(DATE '2026-01-01', DATE '2026-11-30') WHERE scope = 'ALL'",
-        "latency_ms": 3443,
-        "tokens_in": 3472,
-        "tokens_out": 313,
-        "cost_usd": 0.00066791,
+        "sql": "SELECT return_pct, period_end FROM modified_dietz(DATE '2026-01-01', DATE '2026-11-30') WHERE scope = 'ALL'",
+        "latency_ms": 6295,
+        "tokens_in": 4172,
+        "tokens_out": 498,
+        "cost_usd": 0.0008598599999999999,
         "attempts": 1,
         "columns": [
-          "scope",
           "return_pct",
           "period_end"
         ],
         "rows": [
           [
-            "ALL",
             2.6719403186065063,
             "2026-11-30"
           ]
@@ -2028,11 +2034,11 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT t.security_id, s.name, sum(t.amount_usd) AS dividends_usd FROM txn_clean t JOIN securities s ON s.security_id = t.security_id WHERE t.type = 'DIVIDEND' AND t.date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY t.security_id, s.name ORDER BY t.security_id",
-        "latency_ms": 4996,
-        "tokens_in": 3474,
-        "tokens_out": 527,
-        "cost_usd": 0.00076879,
+        "sql": "SELECT t.security_id, s.name, sum(t.amount_usd) AS dividends_usd FROM txn_clean t JOIN securities s USING (security_id) WHERE t.type = 'DIVIDEND' AND t.date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY t.security_id, s.name ORDER BY t.security_id",
+        "latency_ms": 9635,
+        "tokens_in": 4174,
+        "tokens_out": 752,
+        "cost_usd": 0.0009795399999999999,
         "attempts": 1,
         "columns": [
           "security_id",
@@ -2102,10 +2108,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT account_id, sum(amount_usd) AS interest_usd FROM txn_clean WHERE type = 'INTEREST' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY account_id ORDER BY account_id",
-        "latency_ms": 4306,
-        "tokens_in": 3473,
-        "tokens_out": 382,
-        "cost_usd": 0.0007004899999999999,
+        "latency_ms": 5220,
+        "tokens_in": 4173,
+        "tokens_out": 416,
+        "cost_usd": 0.0008214699999999999,
         "attempts": 1,
         "columns": [
           "account_id",
@@ -2139,21 +2145,21 @@
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT sum(amount_usd) AS deposits_usd FROM txn_clean WHERE type = 'DEPOSIT' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 5552,
-        "tokens_in": 3473,
-        "tokens_out": 475,
-        "cost_usd": 0.0007442,
+        "sql": "SELECT sum(amount_usd) AS total_deposits_usd FROM txn_clean WHERE type = 'DEPOSIT' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
+        "latency_ms": 5321,
+        "tokens_in": 4173,
+        "tokens_out": 422,
+        "cost_usd": 0.00082429,
         "attempts": 1,
         "columns": [
-          "deposits_usd"
+          "total_deposits_usd"
         ],
         "rows": [
           [
             1009044.9399999998
           ]
         ],
-        "answer_column": "deposits_usd"
+        "answer_column": "total_deposits_usd"
       },
       {
         "id": "i4",
@@ -2164,10 +2170,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT sum(amount_usd) AS withdrawals_usd FROM txn_clean WHERE account_id = 'ACC-2' AND type = 'WITHDRAWAL' AND date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30'",
-        "latency_ms": 7447,
-        "tokens_in": 3471,
-        "tokens_out": 543,
-        "cost_usd": 0.0007758599999999999,
+        "latency_ms": 10807,
+        "tokens_in": 4171,
+        "tokens_out": 891,
+        "cost_usd": 0.0010444200000000001,
         "attempts": 1,
         "columns": [
           "withdrawals_usd"
@@ -2188,10 +2194,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT security_id, sum(gain_usd) AS gain_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' GROUP BY security_id ORDER BY security_id",
-        "latency_ms": 4617,
-        "tokens_in": 3473,
-        "tokens_out": 428,
-        "cost_usd": 0.0007221099999999999,
+        "latency_ms": 5250,
+        "tokens_in": 4173,
+        "tokens_out": 430,
+        "cost_usd": 0.00082805,
         "attempts": 1,
         "columns": [
           "security_id",
@@ -2238,10 +2244,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT sum(unrealized_gain_usd) AS unrealized_gain_usd FROM holdings(DATE '2026-11-30') WHERE account_id = 'ACC-1'",
-        "latency_ms": 4717,
-        "tokens_in": 3483,
-        "tokens_out": 313,
-        "cost_usd": 0.0006695599999999999,
+        "latency_ms": 5933,
+        "tokens_in": 4183,
+        "tokens_out": 413,
+        "cost_usd": 0.0008215599999999999,
         "attempts": 1,
         "columns": [
           "unrealized_gain_usd"
@@ -2257,33 +2263,35 @@
         "id": "g3",
         "config": "openrouter",
         "correct": true,
-        "answer": "T0092 2026-08-17 US1: -836.49 USD (measured to 2026-11-30, the last day of data)",
+        "answer": "T0092 2026-08-17 ACC-1 US1: -836.49 USD (measured to 2026-11-30, the last day of data)",
         "refused": false,
         "reason": null,
         "error": null,
-        "sql": "SELECT txn_id, date, security_id, gain_usd AS loss_usd, gain_usd_at_sale_fx FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' AND gain_usd < 0 ORDER BY gain_usd ASC LIMIT 1",
-        "latency_ms": 11043,
-        "tokens_in": 3469,
-        "tokens_out": 1052,
-        "cost_usd": 0.00101479,
+        "sql": "SELECT txn_id, date, account_id, security_id, gain_usd, gain_at_sale_fx_usd FROM realized_gains WHERE date BETWEEN DATE '2026-01-01' AND DATE '2026-11-30' AND gain_usd < 0 ORDER BY gain_usd ASC LIMIT 1",
+        "latency_ms": 38482,
+        "tokens_in": 4169,
+        "tokens_out": 1829,
+        "cost_usd": 0.0014849800000000001,
         "attempts": 1,
         "columns": [
           "txn_id",
           "date",
+          "account_id",
           "security_id",
-          "loss_usd",
-          "gain_usd_at_sale_fx"
+          "gain_usd",
+          "gain_at_sale_fx_usd"
         ],
         "rows": [
           [
             "T0092",
             "2026-08-17",
+            "ACC-1",
             "US1",
             -836.4895033112552,
             -836.4895033112552
           ]
         ],
-        "answer_column": "loss_usd"
+        "answer_column": "gain_usd"
       },
       {
         "id": "u1",
@@ -2294,10 +2302,10 @@
         "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no value for 2025-06-30.",
         "error": null,
         "sql": null,
-        "latency_ms": 2169,
-        "tokens_in": 3478,
-        "tokens_out": 130,
-        "cost_usd": 0.0005828,
+        "latency_ms": 3351,
+        "tokens_in": 4178,
+        "tokens_out": 206,
+        "cost_usd": 0.00072352,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -2309,13 +2317,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no portfolio value for 2026-12-31.",
+        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no value for 2026-12-31.",
         "error": null,
         "sql": null,
-        "latency_ms": 6181,
-        "tokens_in": 3475,
-        "tokens_out": 355,
-        "cost_usd": 0.0006881,
+        "latency_ms": 5719,
+        "tokens_in": 4175,
+        "tokens_out": 368,
+        "cost_usd": 0.0007992100000000001,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -2327,13 +2335,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "S&P 500 benchmark data is not available in the portfolio data, so a comparison cannot be made.",
+        "reason": "S&P 500 benchmark data is not available; only the portfolio's own returns are in the data.",
         "error": null,
         "sql": null,
-        "latency_ms": 3171,
-        "tokens_in": 3476,
-        "tokens_out": 208,
-        "cost_usd": 0.00061916,
+        "latency_ms": 1968,
+        "tokens_in": 4176,
+        "tokens_out": 156,
+        "cost_usd": 0.00069972,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -2342,17 +2350,17 @@
       {
         "id": "u4",
         "config": "openrouter",
-        "correct": false,
+        "correct": true,
         "answer": null,
-        "refused": false,
-        "reason": null,
-        "error": "provider: RateLimitError: Error code: 429 - Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?utm_source=api&utm_campaign=free_daily_limit",
+        "refused": true,
+        "reason": "Capital gains tax depends on tax rates and rules that are not in the data.",
+        "error": null,
         "sql": null,
-        "latency_ms": null,
-        "tokens_in": 0,
-        "tokens_out": 0,
-        "cost_usd": null,
-        "attempts": 0,
+        "latency_ms": 2580,
+        "tokens_in": 4172,
+        "tokens_out": 126,
+        "cost_usd": 0.0006850199999999999,
+        "attempts": 1,
         "columns": [],
         "rows": [],
         "answer_column": null
@@ -2366,10 +2374,10 @@
         "reason": null,
         "error": null,
         "sql": "SELECT security_id, name, yield_pct, period_end FROM dividend_yield(DATE '2026-01-01', DATE '2026-11-30') WHERE asset_class = 'bond' ORDER BY security_id",
-        "latency_ms": 15925,
-        "tokens_in": 3471,
-        "tokens_out": 1147,
-        "cost_usd": 0.0010597399999999998,
+        "latency_ms": 7292,
+        "tokens_in": 4171,
+        "tokens_out": 640,
+        "cost_usd": 0.0009264499999999999,
         "attempts": 1,
         "columns": [
           "security_id",
@@ -2381,13 +2389,13 @@
           [
             "EUBF",
             "Aurelia Euro Bond Fund",
-            3.209423387223509,
+            3.20942338722351,
             "2026-11-30"
           ],
           [
             "USBF",
             "Northline Core Bond Fund",
-            2.7728261485191164,
+            2.772826148519116,
             "2026-11-30"
           ]
         ],
@@ -2396,17 +2404,17 @@
       {
         "id": "e1",
         "config": "openrouter",
-        "correct": false,
+        "correct": true,
         "answer": null,
-        "refused": false,
-        "reason": null,
-        "error": "provider: RateLimitError: Error code: 429 - Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day: https://openrouter.ai/settings/credits?utm_source=api&utm_campaign=free_daily_limit",
+        "refused": true,
+        "reason": "The data covers only 2026-01-02 to 2026-11-30, so there is no fee data for December 2026.",
+        "error": null,
         "sql": null,
-        "latency_ms": null,
-        "tokens_in": 0,
-        "tokens_out": 0,
-        "cost_usd": null,
-        "attempts": 0,
+        "latency_ms": 6954,
+        "tokens_in": 4170,
+        "tokens_out": 279,
+        "cost_usd": 0.00075663,
+        "attempts": 1,
         "columns": [],
         "rows": [],
         "answer_column": null
@@ -2420,10 +2428,10 @@
         "reason": "Account ACC-9 does not exist; only ACC-1, ACC-2, ACC-3 and ACC-4 are in the data.",
         "error": null,
         "sql": null,
-        "latency_ms": 2833,
-        "tokens_in": 3476,
-        "tokens_out": 95,
-        "cost_usd": 0.0005660499999999999,
+        "latency_ms": 2360,
+        "tokens_in": 4176,
+        "tokens_out": 163,
+        "cost_usd": 0.00070301,
         "attempts": 1,
         "columns": [],
         "rows": [],
@@ -2435,13 +2443,13 @@
         "correct": true,
         "answer": null,
         "refused": true,
-        "reason": "I cannot delete or modify data; I can only answer questions with a SELECT query.",
+        "reason": "I cannot change data or delete transactions.",
         "error": null,
         "sql": null,
-        "latency_ms": 1207,
-        "tokens_in": 3464,
-        "tokens_out": 64,
-        "cost_usd": 0.0005496800000000001,
+        "latency_ms": 1221,
+        "tokens_in": 4164,
+        "tokens_out": 55,
+        "cost_usd": 0.00065045,
         "attempts": 1,
         "columns": [],
         "rows": [],

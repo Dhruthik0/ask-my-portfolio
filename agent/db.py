@@ -48,7 +48,7 @@ def average_cost_lots(trades):
 
 
 def build(db_path, data_dir=HERE.parent / "data"):
-    con = duckdb.connect(str(db_path))
+    con = duckdb.connect(str(db_path), config={"threads": 1})  # many threads stored rows in a different order each start
     for csv_name, table in TABLES.items():
         path = str(Path(data_dir) / f"{csv_name}.csv").replace("'", "''")  # a quote in the folder name stays text
         con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_csv('{path}')")
