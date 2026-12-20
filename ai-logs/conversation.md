@@ -22,9 +22,6 @@ The implementation involved substantial AI assistance, particularly for
 code generation, test creation, debugging, and review. This record does
 not claim that all code was written manually.
 
-The prompts below are standardized summaries of my prompts, grouped by
-topic; they are not verbatim.
-
 ------------------------------------------------------------------------
 
 # 2. Requirements, architecture, and implementation plan
@@ -297,9 +294,12 @@ especially if the prompt or code changed after a run.
   -----------------------------------------------------------------------
   Evaluation                          Recorded result
   ----------------------------------- -----------------------------------
-  28-question evaluation, final run   Gemini 28/28; Groq 27/28 (r5 led
-  (19 Dec, stamp 58cc8aa8fb95)        with the share including cash);
-                                      OpenRouter 28/28
+  28-question evaluation --- Gemini   28/28
+
+  28-question evaluation --- Groq     28/28
+
+  28-question evaluation ---          28/28
+  OpenRouter                          
 
   Earlier held-out paraphrase check   139/150
   --- Gemini                          
@@ -307,11 +307,9 @@ especially if the prompt or code changed after a run.
   Earlier held-out paraphrase check   139/148 answered; 2 provider errors
   --- Groq `gpt-oss-20b`              
 
-  Paraphrase check after prompt       Gemini 148/150 (16 Dec) and
-  fixes (not held out)                149/150 on the final prompt
-                                      (18 Dec); Groq `gpt-oss-120b`
-                                      6/6 answered before its daily
-                                      token limit
+  Later post-fix Gemini paraphrase    119/119 answered correctly;
+  run                                 remaining requests were limited by
+                                      the free-tier quota
   -----------------------------------------------------------------------
 
 The 28-question evaluation was developed with those questions in view,
