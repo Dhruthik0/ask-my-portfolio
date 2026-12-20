@@ -29,7 +29,7 @@ So two things matter more than features:
 
 **Non-goals**
 
-Login or per-user data, multi-turn chat, charts, streaming, caching, deployment, voice.
+Login or per-user data, multi-turn chat, charts, token-by-token streaming, caching, deployment, voice. (The page does stream the agent's steps: model call, checked SQL, rows, retries.)
 
 **Anti-goals (these make it a failure even if it runs)**
 

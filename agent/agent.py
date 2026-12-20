@@ -531,7 +531,8 @@ def empty_reason(sql, rows):
     return NO_MATCH if inside else OUTSIDE
 
 
-def ask(question, config=None):
+def ask(question, config=None, on_step=lambda event: None):
+    """on_step gets each step as it happens (model call, checked SQL, rows, retry), so the page can show progress."""
     started = time.perf_counter()
     question = question.encode("utf-8", "replace").decode()  # a lone surrogate (broken pasted text) would break the JSON reply
     names = available()
@@ -547,6 +548,7 @@ def ask(question, config=None):
         if attempt > 1 and time.perf_counter() - started > DEADLINE_SECONDS:
             result["error"] = f"Stopped at the {DEADLINE_SECONDS} s time limit. Last error: {result['error']}"
             break
+        on_step({"step": "model", "attempt": attempt, "config": config})
         reply = complete(config, messages)
         result["attempts"] = attempt
         result["tokens_in"] += reply.get("tokens_in") or 0
@@ -564,7 +566,9 @@ def ask(question, config=None):
             result["sql"] = obj["sql"]
             sql = check_sql(result["sql"])
             result["sql"] = sql
+            on_step({"step": "sql", "attempt": attempt, "sql": sql})
             columns, rows, truncated = run_sql(sql)
+            on_step({"step": "rows", "count": len(rows), "truncated": truncated})
             wanted = str(obj.get("answer_column") or "").lower()
             column = next((c for c in columns if c.lower() == wanted), None)
             if column is None:
@@ -582,6 +586,7 @@ def ask(question, config=None):
                 column = columns[k]  # a share of an account that held only cash: 0.00% with cash, none of securities
         except (ValueError, duckdb.Error) as e:
             result["error"] = str(e)
+            on_step({"step": "retry", "attempt": attempt, "reason": str(e)})
             messages += [
                 {"role": "assistant", "content": reply["text"] or "(empty reply)"},
                 {"role": "user", "content": f"That failed: {e}\nReply again with corrected JSON only."},

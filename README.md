@@ -14,7 +14,7 @@ make dev                    # open http://localhost:5173
 make eval                   # runs the eval on every configured model, writes evals/RESULTS.md
 ```
 
-`make test` runs the 295 tests and needs no API key. `.venv/bin/python -m agent.llm` lists the models each key can use.
+`make test` runs the 299 tests and needs no API key. `.venv/bin/python -m agent.llm` lists the models each key can use.
 
 ## How it works
 
@@ -28,14 +28,14 @@ DuckDB, read-only: one SELECT, 10 s limit, 200 rows
    ▼
 Rows → code formats the answer from answer_column; any figure in the model's own words is dropped
    ▼
-FastAPI POST /ask → React page: answer, SQL, rows
+FastAPI POST /ask/stream → React page: each step as it happens, then answer, SQL, rows
 ```
 
 The finance math lives in tested SQL views (`agent/views.sql`): holdings, cash, account value, Modified Dietz, average-cost realized gains, dividend yield. The model only composes short queries over them, so it never has to get Modified Dietz or average cost right on its own. The views also fix the data problems below, and the raw tables are dropped once the clean ones are built, so no query can reach GB1's prices in pence.
 
 ## Eval results
 
-All three models answered the 28 questions on the same agent code (stamp `58cc8aa8fb95`, 2026-12-19), one run each at temperature 0, on free tiers, with no provider errors. Wrong answers are never re-asked. Per-question answers and accuracy by group are in `evals/RESULTS.md`.
+All three models answered the 28 questions on the same agent code (stamp `58cc8aa8fb95`, 2026-12-19), one run each at temperature 0, on free tiers, with no provider errors. Wrong answers are never re-asked. Per-question answers and accuracy by group are in `evals/RESULTS.md`. After this run, `ask()` gained a progress callback so the page can stream each step; it does not change the prompt or the answers, but it changes the stamp, so a new `make eval` starts a fresh set.
 
 | Model | Correct | Median latency | Max latency | Cost per question |
 |---|---|---|---|---|

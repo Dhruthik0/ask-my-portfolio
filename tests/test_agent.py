@@ -1033,3 +1033,12 @@ def test_prompt_rules_from_the_lead_fix():  # final eval: gemini and groq read "
     market = next(e for e in EXAMPLES if e["question"].startswith("What was the market value"))
     share = next(e for e in EXAMPLES if e["question"].startswith("What percentage of the whole portfolio"))
     assert market["answer_column"] == "securities_usd" and share["answer_column"] == "bond_share_of_securities_pct"
+
+
+def test_on_step_reports_each_step_as_it_happens(monkeypatch):
+    bad = '{"sql": "DELETE FROM accounts", "answer_column": "x"}'
+    fake(monkeypatch, bad, GOOD)
+    steps = []
+    ask("total value on 2026-09-30?", on_step=steps.append)
+    assert [s["step"] for s in steps] == ["model", "retry", "model", "sql", "rows"]
+    assert steps[1]["reason"].startswith("Send exactly one SELECT") and steps[4]["count"] == 1
